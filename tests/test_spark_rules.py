@@ -1,0 +1,104 @@
+"""DQ rules and the Gold aggregate on a local Spark (needs requirements-spark.txt + Java; skipped otherwise)."""
+from datetime import datetime
+
+import pytest
+
+pytest.importorskip("pyspark")
+
+from pyspark.sql import SparkSession  # noqa: E402
+from pyspark.sql import types as T  # noqa: E402
+
+from bronze_to_silver import flag_conditions, reject_conditions  # noqa: E402
+from silver_to_gold import fact_zone_month  # noqa: E402
+
+pytestmark = pytest.mark.spark
+
+SCHEMA = T.StructType([
+    T.StructField("taxi_type", T.StringType()),
+    T.StructField("pickup_datetime", T.TimestampType()),
+    T.StructField("dropoff_datetime", T.TimestampType()),
+    T.StructField("pickup_location_id", T.IntegerType()),
+    T.StructField("passenger_count", T.IntegerType()),
+    T.StructField("trip_distance", T.DoubleType()),
+    T.StructField("fare_amount", T.DoubleType()),
+    T.StructField("total_amount", T.DoubleType()),
+    T.StructField("is_shared", T.BooleanType()),
+])
+FEB = datetime(2024, 2, 10, 10, 0)
+FEB_15 = datetime(2024, 2, 10, 10, 15)
+
+
+@pytest.fixture(scope="session")
+def spark():
+    session = (SparkSession.builder.master("local[1]").appName("tests")
+               .config("spark.sql.session.timeZone", "UTC").config("spark.ui.enabled", "false").getOrCreate())
+    yield session
+    session.stop()
+
+
+def row(**overrides):
+    base = {"taxi_type": "yellow", "pickup_datetime": FEB, "dropoff_datetime": FEB_15, "pickup_location_id": 5,
+            "passenger_count": 1, "trip_distance": 2.0, "fare_amount": 10.0, "total_amount": 12.0, "is_shared": False}
+    return {**base, **overrides}
+
+
+def evaluate(spark, rows, conditions):
+    """Each row -> {rule: bool} for the given rule columns."""
+    df = spark.createDataFrame([tuple(r[f.name] for f in SCHEMA) for r in rows], SCHEMA)
+    return [r.asDict() for r in df.select(*[c.alias(n) for n, c in conditions.items()]).collect()]
+
+
+def hits(result):
+    return {name for name, hit in result.items() if hit}
+
+
+def test_reject_rules_per_case(spark):
+    cases = {
+        "clean": (row(), set()),
+        "previous_month": (row(pickup_datetime=datetime(2024, 1, 31, 23, 59), dropoff_datetime=FEB),
+                           {"out_of_month"}),
+        "next_month_start": (row(pickup_datetime=datetime(2024, 3, 1), dropoff_datetime=datetime(2024, 3, 1, 0, 5)),
+                             {"out_of_month"}),
+        "last_second_of_month": (row(pickup_datetime=datetime(2024, 2, 29, 23, 59, 59),
+                                     dropoff_datetime=datetime(2024, 3, 1, 0, 10)), set()),
+        "null_pickup": (row(pickup_datetime=None), {"out_of_month"}),
+        "zero_duration": (row(dropoff_datetime=FEB), {"dropoff_before_pickup"}),
+        "dropoff_first": (row(dropoff_datetime=datetime(2024, 2, 10, 9, 0)), {"dropoff_before_pickup"}),
+        "null_dropoff": (row(dropoff_datetime=None), set()),
+        "negative_fare": (row(fare_amount=-1.0), {"negative_amount"}),
+        "negative_total": (row(total_amount=-0.5), {"negative_amount"}),
+        "null_amounts": (row(fare_amount=None, total_amount=None), set()),
+        "negative_distance": (row(trip_distance=-0.1), {"negative_distance"}),
+        "null_distance": (row(trip_distance=None), set()),
+    }
+    results = evaluate(spark, [r for r, _ in cases.values()], reject_conditions("yellow", "2024-02"))
+    for (name, (_, expected)), result in zip(cases.items(), results):
+        assert hits(result) == expected, name
+
+
+def test_flag_rules_per_case(spark):
+    cases = {
+        "clean": (row(), set()),
+        "null_passengers": (row(passenger_count=None), {"passenger_count_invalid"}),
+        "zero_passengers": (row(passenger_count=0), {"passenger_count_invalid"}),
+        "null_zone": (row(pickup_location_id=None), {"pickup_location_null"}),
+        "shared": (row(is_shared=True), {"shared"}),
+    }
+    results = evaluate(spark, [r for r, _ in cases.values()], flag_conditions("yellow"))
+    for (name, (_, expected)), result in zip(cases.items(), results):
+        assert hits(result) == expected, name
+
+
+def test_only_applicable_rules_are_built():
+    assert set(reject_conditions("fhv", "2024-02")) == {"out_of_month", "dropoff_before_pickup"}
+    assert set(flag_conditions("fhv")) == {"pickup_location_null", "shared"}
+    assert "negative_distance" in reject_conditions("hvfhv", "2024-02")
+
+
+def test_fact_zone_month_counts_trips_and_shared_and_keeps_null_zone(spark):
+    fhv_null_zone = {"taxi_type": "fhv", "pickup_location_id": None}
+    rows = [row(), row(), row(is_shared=True), row(**fhv_null_zone), row(**fhv_null_zone, is_shared=True)]
+    silver = spark.createDataFrame([tuple(r[f.name] for f in SCHEMA) for r in rows], SCHEMA)
+    out = {(r.taxi_type, r.pickup_location_id): (r.year_month, r.trips, r.shared_trips)
+           for r in fact_zone_month(silver, "2024-02").collect()}
+    assert out == {("yellow", 5): ("2024-02", 3, 1), ("fhv", None): ("2024-02", 2, 1)}

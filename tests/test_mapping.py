@@ -7,8 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "lib"))
 
-from taxi_types import (COLUMN_MAP, FLAG_RULES, REJECT_RULES, TAXI_TYPES, month_bounds,  # noqa: E402
-                        resolve_columns, rule_applies)
+from taxi_types import COLUMN_MAP, FLAG_RULES, REJECT_RULES, TAXI_TYPES, month_bounds, resolve_columns, rule_applies  # noqa: E402
 
 
 def test_yellow_airport_fee_matches_either_case():
@@ -35,7 +34,8 @@ def test_every_type_maps_required_columns_and_missing_ones_raise():
 
 def test_month_filter_keeps_only_the_files_month():
     frame = pd.DataFrame({"pickup_datetime": pd.to_datetime(
-        ["2024-01-31 23:59:59", "2024-02-01 00:00:00", "2024-02-29 23:59:59", "2024-03-01 00:00:00", "2002-02-10 08:00:00"])})
+        ["2024-01-31 23:59:59", "2024-02-01 00:00:00", "2024-02-29 23:59:59", "2024-03-01 00:00:00",
+         "2002-02-10 08:00:00"])})
     start, end = month_bounds("2024-02")
     kept = frame[(frame["pickup_datetime"] >= start) & (frame["pickup_datetime"] < end)]
     assert len(kept) == 2
