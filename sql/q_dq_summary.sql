@@ -2,6 +2,7 @@
 SELECT taxi_type,
        COUNT(*) AS months,
        SUM(CASE WHEN status = 'FAIL' THEN 1 ELSE 0 END) AS failed_months,
+       SUM(CASE WHEN source_rows_footer <> read_rows THEN 1 ELSE 0 END) AS footer_mismatch_months,
        SUM(source_rows_footer) AS source_rows_footer,
        SUM(read_rows) AS read_rows,
        SUM(written_rows) AS written_rows,

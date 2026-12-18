@@ -16,10 +16,6 @@ Parameters:
     Type: Number
     Default: 3
     Description: Months processed in parallel by the Step Functions Map.
-  TableFormat:
-    Type: String
-    Default: iceberg
-    AllowedValues: [iceberg, parquet]
   TaxiTypes:
     Type: String
     Default: '["yellow","green","fhv","hvfhv"]'
@@ -96,7 +92,6 @@ Resources:
         --datalake-formats: iceberg
         --extra-py-files: !Sub s3://${BucketName}/scripts/lib/job_utils.py,s3://${BucketName}/scripts/lib/taxi_types.py,s3://${BucketName}/scripts/lib/lake.py
         --BUCKET: !Ref BucketName
-        --TABLE_FORMAT: !Ref TableFormat
         --TAXI_TYPES: !Ref TaxiTypes
         --MAX_REJECT_RATE: "0.10"
         --enable-continuous-cloudwatch-log: "true"
@@ -119,9 +114,6 @@ Resources:
         --datalake-formats: iceberg
         --extra-py-files: !Sub s3://${BucketName}/scripts/lib/job_utils.py,s3://${BucketName}/scripts/lib/taxi_types.py,s3://${BucketName}/scripts/lib/lake.py
         --BUCKET: !Ref BucketName
-        --TABLE_FORMAT: !Ref TableFormat
-        --TAXI_TYPES: !Ref TaxiTypes
-        --MAX_REJECT_RATE: "0.10"
         --enable-continuous-cloudwatch-log: "true"
 
   DimZoneJob:
@@ -140,9 +132,6 @@ Resources:
         --datalake-formats: iceberg
         --extra-py-files: !Sub s3://${BucketName}/scripts/lib/job_utils.py,s3://${BucketName}/scripts/lib/taxi_types.py,s3://${BucketName}/scripts/lib/lake.py
         --BUCKET: !Ref BucketName
-        --TABLE_FORMAT: !Ref TableFormat
-        --TAXI_TYPES: !Ref TaxiTypes
-        --MAX_REJECT_RATE: "0.10"
         --enable-continuous-cloudwatch-log: "true"
 
   AlertTopic:

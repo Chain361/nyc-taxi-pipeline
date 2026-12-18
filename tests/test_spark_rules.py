@@ -8,8 +8,9 @@ pytest.importorskip("pyspark")
 from pyspark.sql import SparkSession  # noqa: E402
 from pyspark.sql import types as T  # noqa: E402
 
-from bronze_to_silver import flag_conditions, reject_conditions  # noqa: E402
+from bronze_to_silver import build_report, count_rules, flag_conditions, reject_conditions, to_canonical  # noqa: E402
 from silver_to_gold import fact_zone_month  # noqa: E402
+from taxi_types import COLUMN_MAP, missing_columns  # noqa: E402
 
 pytestmark = pytest.mark.spark
 
@@ -74,6 +75,53 @@ def test_reject_rules_per_case(spark):
     results = evaluate(spark, [r for r, _ in cases.values()], reject_conditions("yellow", "2024-02"))
     for (name, (_, expected)), result in zip(cases.items(), results):
         assert hits(result) == expected, name
+
+
+def test_november_clock_change_trips_are_kept(spark):
+    """Clocks went back 02:00 -> 01:00 on Sunday 2023-11-05."""
+    def trip(day, pickup, dropoff):
+        return row(pickup_datetime=datetime(2023, 11, day, *pickup), dropoff_datetime=datetime(2023, 11, day, *dropoff))
+
+    rejected = {"dropoff_before_pickup"}
+    cases = {
+        "repeated_hour": (trip(5, (1, 50), (1, 10)), set()),
+        "repeated_hour_edges": (trip(5, (1, 59, 59), (1, 0)), set()),
+        "same_times_previous_night": (trip(4, (1, 50), (1, 10)), rejected),
+        "same_times_next_sunday": (trip(12, (1, 50), (1, 10)), rejected),
+        "dropoff_before_repeated_hour": (trip(5, (1, 30), (0, 59, 59)), rejected),
+        "pickup_after_repeated_hour": (trip(5, (2, 0), (1, 30)), rejected),
+        "placeholder_dropoff": (row(pickup_datetime=datetime(2023, 11, 5, 1, 50),
+                                    dropoff_datetime=datetime(1989, 1, 1)), rejected),
+        "null_dropoff": (row(pickup_datetime=datetime(2023, 11, 5, 1, 50), dropoff_datetime=None), set()),
+    }
+    results = evaluate(spark, [r for r, _ in cases.values()], reject_conditions("yellow", "2023-11"))
+    for (name, (_, expected)), result in zip(cases.items(), results):
+        assert hits(result) == expected, name
+    # Same clock times on the first Sunday of another month: rejected.
+    march = row(pickup_datetime=datetime(2024, 3, 3, 1, 50), dropoff_datetime=datetime(2024, 3, 3, 1, 10))
+    assert hits(evaluate(spark, [march], reject_conditions("yellow", "2024-03"))[0]) == rejected
+
+
+@pytest.mark.parametrize("read_rows, status", [(100, "PASS"), (99, "FAIL"), (101, "FAIL")])
+def test_report_fails_unless_read_rows_equal_footer(read_rows, status):
+    report = build_report("yellow", "2024-02", 100, {"read_rows": read_rows, "written_rows": read_rows}, [], 0.1, "t")
+    assert (report["status"], report["footer_match"]) == (status, status == "PASS")
+
+
+@pytest.mark.parametrize("absent, canonical, status", [
+    ("PULocationID", "pickup_location_id", "FAIL"),
+    ("tpep_pickup_datetime", "pickup_datetime", "FAIL"),
+    ("cbd_congestion_fee", "cbd_congestion_fee", "PASS"),
+])
+def test_file_without_a_mapped_column(spark, absent, canonical, status):
+    values = {c: "1" for c in COLUMN_MAP["yellow"].values()}
+    values.update(tpep_pickup_datetime="2024-02-10 10:00:00", tpep_dropoff_datetime="2024-02-10 10:15:00")
+    del values[absent]
+    raw = spark.createDataFrame([tuple(values.values())], list(values))
+    counts = count_rules(to_canonical(raw, "yellow", "test"), reject_conditions("yellow", "2024-02"),
+                         flag_conditions("yellow"))
+    report = build_report("yellow", "2024-02", 1, counts, missing_columns("yellow", raw.columns), 0.1, "t")
+    assert (report["status"], report["missing_columns"]) == (status, [canonical])
 
 
 def test_flag_rules_per_case(spark):

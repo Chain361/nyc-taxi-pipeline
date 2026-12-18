@@ -85,7 +85,8 @@ COLUMN_MAP: dict[str, dict[str, str]] = {
     },
 }
 
-REQUIRED_COLUMNS = ("pickup_datetime", "dropoff_datetime")
+# Mapped columns TLC only added in later years: reported when missing, but not a DQ failure.
+OPTIONAL_COLUMNS = ("congestion_surcharge", "airport_fee", "cbd_congestion_fee")
 
 # Shared/pooled trip definition: (source column, values meaning "shared"). Types not listed are never shared.
 SHARED_FLAG = {
@@ -108,12 +109,17 @@ def resolve_columns(taxi_type: str, file_columns: list[str]) -> dict[str, str | 
     """Map every canonical column to the actual column name in the file (case-insensitive), or None."""
     by_lower = {c.lower(): c for c in file_columns}
     mapping = COLUMN_MAP[taxi_type]
-    resolved = {canon: by_lower.get(mapping[canon].lower()) if canon in mapping else None
-                for canon in CANONICAL_COLUMNS}
-    missing = [c for c in REQUIRED_COLUMNS if resolved[c] is None]
-    if missing:
-        raise ValueError(f"{taxi_type}: required columns {missing} not found in {file_columns}")
-    return resolved
+    return {canon: by_lower.get(mapping[canon].lower()) if canon in mapping else None
+            for canon in CANONICAL_COLUMNS}
+
+
+def missing_columns(taxi_type: str, file_columns: list[str]) -> list[str]:
+    """Canonical columns mapped for this type but absent from the file; any not in OPTIONAL_COLUMNS fails DQ."""
+    expected = dict(COLUMN_MAP[taxi_type])
+    if taxi_type in SHARED_FLAG:
+        expected["is_shared"] = SHARED_FLAG[taxi_type][0]
+    present = {c.lower() for c in file_columns}
+    return [canon for canon, source in expected.items() if source.lower() not in present]
 
 
 def rule_applies(rule: str, taxi_type: str) -> bool:

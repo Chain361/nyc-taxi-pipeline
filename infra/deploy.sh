@@ -12,7 +12,6 @@ aws cloudformation package --template-file infra/template.yaml --s3-bucket "$ART
   --output-template-file infra/packaged.yaml
 aws cloudformation deploy --stack-name "$STACK" --template-file infra/packaged.yaml --region us-east-1 \
   --parameter-overrides BucketName="$BUCKET" AthenaResultsBucketName="$ATHENA_BUCKET" \
-    LabRoleArn="$LAB_ROLE_ARN" AlertEmail="$ALERT_EMAIL" ${MAX_CONCURRENCY:+MaxConcurrency=$MAX_CONCURRENCY} \
-    ${TABLE_FORMAT:+TableFormat=$TABLE_FORMAT}
+    LabRoleArn="$LAB_ROLE_ARN" AlertEmail="$ALERT_EMAIL" ${MAX_CONCURRENCY:+MaxConcurrency=$MAX_CONCURRENCY}
 aws s3 sync src/ "s3://$BUCKET/scripts/" --exclude "*__pycache__*" --delete
 aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Outputs" --output table

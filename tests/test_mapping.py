@@ -1,13 +1,19 @@
-"""Local checks (no AWS, no Spark) for per-type mapping, month filter and DQ applicability."""
+"""Local checks (no AWS, no Spark) for per-type mapping, missing columns, month bounds and DQ applicability."""
 import sys
 from pathlib import Path
 
-import pandas as pd
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "lib"))
 
-from taxi_types import COLUMN_MAP, FLAG_RULES, REJECT_RULES, TAXI_TYPES, month_bounds, resolve_columns, rule_applies  # noqa: E402
+from taxi_types import (  # noqa: E402
+    COLUMN_MAP,
+    FLAG_RULES,
+    REJECT_RULES,
+    TAXI_TYPES,
+    missing_columns,
+    month_bounds,
+    resolve_columns,
+    rule_applies,
+)
 
 
 def test_yellow_airport_fee_matches_either_case():
@@ -25,20 +31,16 @@ def test_fhv_mixed_case_columns_resolve():
     assert resolved["trip_distance"] is None and resolved["fare_amount"] is None
 
 
-def test_every_type_maps_required_columns_and_missing_ones_raise():
+def test_missing_columns_lists_every_mapped_column_absent_from_the_file():
     for taxi_type in TAXI_TYPES:
         assert {"pickup_datetime", "dropoff_datetime", "pickup_location_id"} <= COLUMN_MAP[taxi_type].keys()
-    with pytest.raises(ValueError):
-        resolve_columns("green", ["VendorID"])
+    yellow = [c.upper() for c in COLUMN_MAP["yellow"].values()]  # names match case-insensitively
+    assert missing_columns("yellow", yellow) == []
+    assert missing_columns("yellow", [c for c in yellow if c != "PULOCATIONID"]) == ["pickup_location_id"]
+    assert missing_columns("fhv", list(COLUMN_MAP["fhv"].values())) == ["is_shared"]  # SR_Flag
 
 
-def test_month_filter_keeps_only_the_files_month():
-    frame = pd.DataFrame({"pickup_datetime": pd.to_datetime(
-        ["2024-01-31 23:59:59", "2024-02-01 00:00:00", "2024-02-29 23:59:59", "2024-03-01 00:00:00",
-         "2002-02-10 08:00:00"])})
-    start, end = month_bounds("2024-02")
-    kept = frame[(frame["pickup_datetime"] >= start) & (frame["pickup_datetime"] < end)]
-    assert len(kept) == 2
+def test_month_bounds_cross_the_year_end():
     assert month_bounds("2024-12")[1].isoformat() == "2025-01-01T00:00:00"
 
 

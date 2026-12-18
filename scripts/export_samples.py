@@ -21,7 +21,6 @@ EXPORTS = {
                             "ORDER BY year_month, taxi_type, pickup_location_id"),
     "silver_sample_100.csv": "q_silver_sample.sql",
     "dq_summary.csv": "q_dq_summary.sql",
-    "answer_original_h1_2024.csv": "q_original_h1_2024.sql",
     "answer_h1.csv": "q_h1.sql",
     "answer_h2.csv": "q_h2.sql",
     "answer_h3.csv": "q_h3.sql",
@@ -52,6 +51,8 @@ def main() -> None:
 
     cursor = connect(s3_staging_dir=f"s3://{args.athena_results_bucket}/export/", region_name=args.region,
                      cursor_class=PandasCursor).cursor()
+    # External table: dropping it keeps the S3 reports, and recreating it picks up new columns in ddl.sql.
+    cursor.execute("DROP TABLE IF EXISTS nyc_taxi.dq_reports")
     cursor.execute(load_sql("ddl.sql", args.bucket))
 
     SAMPLES_DIR.mkdir(exist_ok=True)
