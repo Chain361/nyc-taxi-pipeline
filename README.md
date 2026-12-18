@@ -179,8 +179,6 @@ python scripts/export_samples.py --bucket "$BUCKET" --athena-results-bucket "$AT
 infra/teardown.sh
 ```
 
-> Iceberg ใช้ไม่ได้ → `TABLE_FORMAT=parquet infra/deploy.sh` (fallback เป็น Hive parquet layout เดียวกัน)
-
 ## 4. หลักฐานการรัน
 
 **รันจริง:** execution `dea9a917-41af-41a4-938a-7afe780efe29` · 6 เดือน × 4 ประเภท · **Succeeded** · 15 พ.ย. 2026 17:43–17:57 (14 นาที)
@@ -214,7 +212,15 @@ infra/teardown.sh
 | `pickup_location_null`    | flag   | ทุกประเภท            |
 | `shared`                  | flag   | fhv, hvfhv           |
 
-**Gate:** job fail ถ้า `written_rows == 0` หรือ `reject_rate > 10%` — เขียนรายงานก่อนเสมอ และเดือนที่ไม่ผ่านจะไม่ลง Silver
+**คืนปรับเวลา:** เวลาใน TLC เป็นเวลานิวยอร์กและไม่บอก offset คืนวันอาทิตย์แรกของ พ.ย. นาฬิกาย้อนจาก 02:00 เป็น 01:00 เที่ยวปกติจึงอาจมีเวลาลงก่อนเวลาขึ้นได้ `dropoff_before_pickup` จึงไม่ใช้เมื่อทั้งสองเวลาอยู่ในช่วง 01:00–02:00 ของคืนนั้น (ข้อจำกัด: แถวที่ผิดจริงในชั่วโมงนั้นจะผ่านด้วย)
+
+**Gate:** เดือนนั้นได้ FAIL เมื่อเข้าข้อใดข้อหนึ่ง
+
+- จำนวนแถวที่อ่านได้ไม่เท่ากับ parquet footer พอดี (`footer_match = false`) เช่น มีไฟล์เกินในโฟลเดอร์หรืออ่านได้ไม่ครบ
+- คอลัมน์ที่ควรมีหายไปจากไฟล์ ชื่อที่หายอยู่ใน `missing_columns` · ยกเว้น `congestion_surcharge`, `airport_fee`, `cbd_congestion_fee` ที่มีเฉพาะบางยุค (บันทึกไว้แต่ไม่ทำให้ FAIL)
+- `written_rows == 0` หรือ `reject_rate > 10%`
+
+เขียนรายงานก่อนเสมอ และเดือนที่ไม่ผ่านจะไม่ลง Silver
 
 **ผล H1 2024** — [`dq_summary.csv`](samples/dq_summary.csv), [`answer_h4.csv`](samples/answer_h4.csv): ผ่านครบ **24/24** (เดือน × ประเภท) และยอด Gold = Silver ทุกชุด
 
@@ -238,7 +244,7 @@ infra/teardown.sh
 
 ## 7. ผลวิเคราะห์ (H1–H5)
 
-**คำถามหลัก** — [`answer_original_h1_2024.csv`](samples/answer_original_h1_2024.csv)
+**คำถามหลัก** — [`answer_h1.csv`](samples/answer_h1.csv)
 
 | อันดับ | All types |      เที่ยว | สัดส่วน | Taxi only  |     เที่ยว | สัดส่วน |
 | ------ | --------- | ----------: | ------: | ---------- | ---------: | ------: |
@@ -257,7 +263,7 @@ infra/teardown.sh
 
 ## 8. การตัดสินใจในการออกแบบ
 
-1. **Iceberg แทน Hive parquet** — commit แบบ atomic ไม่ต้อง `MSCK REPAIR` และ snapshot ใช้พิสูจน์การรันซ้ำได้ (§4) มี fallback เป็น parquet ถ้า Iceberg ใช้ไม่ได้
+1. **Iceberg แทน Hive parquet** — commit แบบ atomic ไม่ต้อง `MSCK REPAIR` และ snapshot ใช้พิสูจน์การรันซ้ำได้ (§4)
 2. **ประมวลผลทีละเดือน + กรอง pickup นอกเดือนทิ้ง** — `overwritePartitions` ทำให้รันซ้ำได้ และ session Learner Lab มี 4 ชม. จึงต้องแบ่งรันต่อจากที่ค้างได้ ถ้าไม่กรอง เที่ยวข้ามเดือนในไฟล์ ก.พ. จะไปเขียนทับข้อมูลเดือน ม.ค.
 3. **DQ แบบ reject/flag + รายงาน แทนการกรองทิ้งเงียบๆ** — S1 กรอง `passenger_count > 0` ทำให้ yellow หายไป ~2.2M เที่ยวโดยไม่รู้ตัว ตอนนี้ทุกแถวที่ถูกตัดมีตัวเลขในรายงานและมี gate ให้ job fail
 4. **วัดด้วยจำนวนเที่ยว และ Gold เก็บแค่ `trips`/`shared_trips`** — ค่าโดยสารแต่ละประเภทนิยามไม่เหมือนกัน (fhv ไม่มีเลย) จึงเทียบรายได้ไม่ได้ ตัด KPI ที่ไม่ได้ใช้ตอบคำถามออก

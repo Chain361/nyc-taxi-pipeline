@@ -2,9 +2,12 @@
 -- This file registers the DQ reports (JSON written by bronze_to_silver) for Athena.
 -- <BUCKET> is replaced by scripts/export_samples.py (or by hand in the Athena console).
 -- Partition projection: no MSCK REPAIR needed.
+-- After changing columns, run DROP TABLE nyc_taxi.dq_reports first (external table: the S3 reports are kept).
 CREATE EXTERNAL TABLE IF NOT EXISTS nyc_taxi.dq_reports (
   source_rows_footer bigint,
   read_rows bigint,
+  footer_match boolean,
+  missing_columns array<string>,
   rejects struct<out_of_month:bigint, dropoff_before_pickup:bigint, negative_amount:bigint, negative_distance:bigint>,
   flags struct<passenger_count_invalid:bigint, pickup_location_null:bigint, shared:bigint>,
   written_rows bigint,
