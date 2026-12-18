@@ -1,8 +1,9 @@
--- Iceberg tables trips_clean, fact_zone_month, dim_zone are created by the Glue jobs (CREATE TABLE IF NOT EXISTS).
--- This file registers the DQ reports (JSON written by bronze_to_silver) for Athena.
--- <BUCKET> is replaced by scripts/export_samples.py (or by hand in the Athena console).
--- Partition projection: no MSCK REPAIR needed.
--- After changing columns, run DROP TABLE nyc_taxi.dq_reports first (external table: the S3 reports are kept).
+-- Iceberg tables trips_clean and fact_zone_month are created by the Glue jobs (CREATE TABLE IF NOT EXISTS).
+-- This file registers the files Athena reads directly: the DQ reports and the zone lookup.
+-- <BUCKET> is replaced by scripts/export_samples.py (or by hand in the Athena console, one statement at a time).
+-- After changing a table here, DROP TABLE it first (external tables: the S3 files are kept).
+
+-- DQ reports: JSON written by bronze_to_silver. Partition projection: no MSCK REPAIR needed.
 CREATE EXTERNAL TABLE IF NOT EXISTS nyc_taxi.dq_reports (
   source_rows_footer bigint,
   read_rows bigint,
@@ -29,4 +30,15 @@ TBLPROPERTIES (
   'projection.taxi_type.type' = 'enum',
   'projection.taxi_type.values' = 'yellow,green,fhv,hvfhv',
   'storage.location.template' = 's3://<BUCKET>/dq_reports/year_month=${year_month}/taxi_type=${taxi_type}/'
+);
+
+-- Zone names: the TLC lookup CSV as downloaded by reference_files.
+CREATE EXTERNAL TABLE IF NOT EXISTS nyc_taxi.dim_zone (
+  location_id int,
+  borough string,
+  zone string,
+  service_zone string
 )
+ROW FORMAT SERDE 'org.apache.hadoop.hive.serde2.OpenCSVSerde'
+LOCATION 's3://<BUCKET>/bronze/lookup/'
+TBLPROPERTIES ('skip.header.line.count' = '1')

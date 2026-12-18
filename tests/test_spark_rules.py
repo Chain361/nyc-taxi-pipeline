@@ -1,4 +1,7 @@
-"""DQ rules and the Gold aggregate on a local Spark (needs requirements-spark.txt + Java; skipped otherwise)."""
+"""DQ rules, the Silver job, Iceberg writes and the Gold aggregate on a local Spark.
+
+Needs requirements-spark.txt + Java (skipped without pyspark); the first run downloads the Iceberg jar.
+"""
 from datetime import datetime
 
 import pytest
@@ -8,9 +11,11 @@ pytest.importorskip("pyspark")
 from pyspark.sql import SparkSession  # noqa: E402
 from pyspark.sql import types as T  # noqa: E402
 
+import bronze_to_silver  # noqa: E402
+import lake  # noqa: E402
 from bronze_to_silver import build_report, count_rules, flag_conditions, reject_conditions, to_canonical  # noqa: E402
 from silver_to_gold import fact_zone_month  # noqa: E402
-from taxi_types import COLUMN_MAP, missing_columns  # noqa: E402
+from taxi_types import COLUMN_MAP, dq_report_key, gold_pending_key, missing_columns  # noqa: E402
 
 pytestmark = pytest.mark.spark
 
@@ -30,9 +35,16 @@ FEB_15 = datetime(2024, 2, 10, 10, 15)
 
 
 @pytest.fixture(scope="session")
-def spark():
+def spark(tmp_path_factory):
+    # Same Iceberg version as Glue 4.0; lake.CATALOG points to a temp folder instead of the Glue Data Catalog.
+    catalog = f"spark.sql.catalog.{lake.CATALOG}"
     session = (SparkSession.builder.master("local[1]").appName("tests")
-               .config("spark.sql.session.timeZone", "UTC").config("spark.ui.enabled", "false").getOrCreate())
+               .config("spark.sql.session.timeZone", "UTC").config("spark.ui.enabled", "false")
+               .config("spark.jars.packages", "org.apache.iceberg:iceberg-spark-runtime-3.3_2.12:1.0.0")
+               .config("spark.sql.extensions",
+                       "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
+               .config(catalog, "org.apache.iceberg.spark.SparkCatalog").config(f"{catalog}.type", "hadoop")
+               .config(f"{catalog}.warehouse", str(tmp_path_factory.mktemp("warehouse"))).getOrCreate())
     yield session
     session.stop()
 
@@ -150,3 +162,57 @@ def test_fact_zone_month_counts_trips_and_shared_and_keeps_null_zone(spark):
     out = {(r.taxi_type, r.pickup_location_id): (r.year_month, r.trips, r.shared_trips)
            for r in fact_zone_month(silver, "2024-02").collect()}
     assert out == {("yellow", 5): ("2024-02", 3, 1), ("fhv", None): ("2024-02", 2, 1)}
+
+
+def test_column_added_later_is_added_to_the_existing_table(spark):
+    def write(select, rows):
+        lake.write_table(spark, spark.createDataFrame(rows, select), "evolve", "year_month")
+
+    write("year_month string, trips int", [("2024-01", 1), ("2024-02", 2)])
+    write("year_month string, fee double, trips int", [("2024-02", 0.5, 3)])
+    rows = spark.table("glue.nyc_taxi.evolve").select("year_month", "trips", "fee").orderBy("year_month").collect()
+    assert [tuple(r) for r in rows] == [("2024-01", 1, None), ("2024-02", 3, 0.5)]
+
+
+def run_silver(monkeypatch, statuses, failing_write=None):
+    """Run the Silver job with the given DQ status per type; return (S3 writes and table writes in order, error)."""
+    log = []
+
+    def write_table(_spark, taxi_type, _name, _partitions):
+        if taxi_type == failing_write:
+            raise OSError("write failed")
+        log.append(("silver", taxi_type))
+
+    monkeypatch.setattr("sys.argv", ["job", "--BUCKET=b", "--YEAR_MONTH=2024-02", f"--TAXI_TYPES={','.join(statuses)}"])
+    monkeypatch.setattr(bronze_to_silver, "build_spark", lambda *_: None)
+    monkeypatch.setattr(bronze_to_silver, "read_json", lambda *_: {"num_rows": 1})
+    monkeypatch.setattr(bronze_to_silver, "process_type",
+                        lambda _spark, _bucket, taxi_type, *_: (taxi_type, {"status": statuses[taxi_type]}))
+    monkeypatch.setattr(bronze_to_silver, "write_table", write_table)
+    monkeypatch.setattr(bronze_to_silver, "write_json",
+                        lambda _bucket, key, body: log.append((key, body.get("status"))))
+    try:
+        bronze_to_silver.main()
+    except Exception as e:
+        return log, e
+    return log, None
+
+
+PENDING = (gold_pending_key("2024-02"), None)
+
+
+def report(taxi_type, status):
+    return dq_report_key("2024-02", taxi_type), status
+
+
+def test_type_failing_dq_does_not_stop_the_others(monkeypatch):
+    log, error = run_silver(monkeypatch, {"yellow": "PASS", "fhv": "FAIL", "hvfhv": "PASS"})
+    assert log == [PENDING, ("silver", "yellow"), report("yellow", "PASS"), report("fhv", "FAIL"),
+                   PENDING, ("silver", "hvfhv"), report("hvfhv", "PASS")]
+    assert "['fhv']" in str(error)
+
+
+def test_no_pass_report_when_the_silver_write_fails(monkeypatch):
+    log, error = run_silver(monkeypatch, {"yellow": "PASS", "green": "PASS"}, failing_write="green")
+    assert log == [PENDING, ("silver", "yellow"), report("yellow", "PASS"), PENDING]
+    assert str(error) == "write failed"

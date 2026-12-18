@@ -5,9 +5,9 @@ import argparse
 import json
 
 import boto3
+from botocore.exceptions import ClientError
 
-LATEST = "latest"
-LATEST_KEY = "manifest/latest.json"
+s3 = boto3.client("s3")
 
 
 def parse_args(required: list[str], optional: dict[str, str] | None = None) -> dict[str, str]:
@@ -27,16 +27,20 @@ def parse_taxi_types(value: str) -> list[str]:
 
 
 def read_json(bucket: str, key: str) -> dict:
-    body = boto3.client("s3").get_object(Bucket=bucket, Key=key)["Body"].read()
+    body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
     return json.loads(body)
 
 
 def write_json(bucket: str, key: str, payload: dict) -> None:
     # Single line: Athena's JsonSerDe (nyc_taxi.dq_reports) reads one JSON object per line.
-    boto3.client("s3").put_object(Bucket=bucket, Key=key, Body=json.dumps(payload).encode(),
-                                  ContentType="application/json")
+    s3.put_object(Bucket=bucket, Key=key, Body=json.dumps(payload).encode(), ContentType="application/json")
 
 
-def resolve_year_month(bucket: str, year_month: str) -> str:
-    """'latest' -> the month the ingest job resolved and recorded in manifest/latest.json."""
-    return read_json(bucket, LATEST_KEY)["year_month"] if year_month == LATEST else year_month
+def s3_size(bucket: str, key: str) -> int | None:
+    """Object size in bytes, or None if it does not exist."""
+    try:
+        return s3.head_object(Bucket=bucket, Key=key)["ContentLength"]
+    except ClientError as e:
+        if e.response["Error"]["Code"] in ("404", "NoSuchKey"):
+            return None
+        raise

@@ -61,30 +61,39 @@ flowchart LR
   end
   subgraph SFN[Step Functions: nyc-taxi-pipeline]
     direction LR
+    P[plan<br/>Lambda] -- มีงานค้าง --> R[reference_files<br/>Lambda] --> MAP
     subgraph MAP[Map over months]
       I[ingest] --> S[bronze_to_silver] --> G[silver_to_gold]
     end
-    MAP --> D[dim_zone]
-    MAP -. error .-> SNS[SNS email]
+    R -. โหลดไม่ได้: เตือนแล้วทำต่อ .-> SNS[SNS email]
+    MAP -. เดือนที่พัง .-> SNS
   end
-  TLC & CSV & GEO --> I
+  TLC -. HEAD: มีไฟล์ไหม .-> P
+  DQ -. type ไหน PASS แล้ว .-> P
+  TLC --> I
+  CSV & GEO --> R
   I --> B[(Bronze S3<br/>raw + manifest)]
   B --> S
   S --> SV[(Silver Iceberg<br/>trips_clean)]
   S --> DQ[(dq_reports JSON)]
   SV --> G --> GF[(Gold<br/>fact_zone_month)]
-  D --> DZ[(Gold<br/>dim_zone + geo)]
+  R --> DZ[(Bronze S3<br/>lookup CSV = dim_zone<br/>GeoJSON)]
   GF & DZ & DQ --> ATH[Athena sql/] --> SM[samples/*.csv] --> APP[Streamlit]
 ```
 
 | Layer  | ตาราง / ที่เก็บ                                                   | ทำอะไร                                                               |
 | ------ | ----------------------------------------------------------------- | -------------------------------------------------------------------- |
-| Bronze | `s3://<bucket>/bronze/taxi_type=/year=/month=/` + `manifest.json` | ไฟล์ดิบไม่แก้ + จำนวนแถวจาก parquet footer (ใช้กระทบยอด)             |
+| Bronze | `s3://<bucket>/bronze/taxi_type=/year=/month=/` + `manifest/` | ไฟล์ดิบไม่แก้ + จำนวนแถวจาก parquet footer (ใช้กระทบยอด)             |
 | Silver | `nyc_taxi.trips_clean` (Iceberg, partition `month, taxi_type`)    | รวม 4 ประเภทเป็น schema เดียว + ตรวจ DQ                              |
-| Gold   | `nyc_taxi.fact_zone_month`, `nyc_taxi.dim_zone`                   | จำนวนเที่ยว/เที่ยว shared ต่อ เดือน × ประเภท × โซน + ชื่อโซน/borough |
+| Gold   | `nyc_taxi.fact_zone_month` (Iceberg)                              | จำนวนเที่ยว/เที่ยว shared ต่อ เดือน × ประเภท × โซน                   |
+| อ้างอิง | `nyc_taxi.dim_zone` (external table ชี้ไปที่ `bronze/lookup/`)     | ชื่อโซน/borough จาก CSV ของ TLC โดยตรง                               |
 
-- **ทีละเดือน + idempotent:** ทุก job รับ `--YEAR_MONTH` และเขียนทับเฉพาะ partition เดือนนั้น (`overwritePartitions`) → รันซ้ำผลเท่าเดิม · ส่ง `"latest"` ได้เพื่อดึงเดือนล่าสุด
-- **ล้มเหลว:** retry 2 ครั้ง → SNS email → execution `Failed` · EventBridge รายเดือนเตรียมไว้ (ปิดอยู่)
+- **ทีละเดือน + idempotent:** ทุก job รับ `--YEAR_MONTH` และเขียนทับเฉพาะ partition เดือนนั้น (`overwritePartitions`) → รันซ้ำผลเท่าเดิม
+- **วางแผนก่อนรัน** ([`plan.py`](src/lib/plan.py)): แต่ละเดือน × ประเภท ดูว่ามี DQ report ที่ PASS แล้วหรือยัง และ TLC มีไฟล์ไหม แล้วส่งต่อเฉพาะที่ขาด · รอบรายเดือน, การเก็บตก และ backfill ใช้ทางเดียวกัน · ไม่มีงานค้าง → จบเป็น `Succeeded` โดยไม่เปิด Glue
+- **เดือนถือว่าเสร็จเมื่อถึง Gold:** Silver วาง `manifest/year_month=/gold_pending.json` ก่อนเขียน และ Gold ลบเมื่อเขียนเสร็จ ถ้าไฟล์นี้ค้างอยู่ รอบถัดไปจะโหลดเดือนนั้นใหม่แม้ DQ report จะ PASS
+- **ไฟล์อ้างอิงแยกจากข้อมูลเที่ยว** ([`reference_files.py`](src/lib/reference_files.py)): โหลด zone lookup และ GeoJSON ครั้งเดียวต่อรอบ ถ้าล้มจะใช้ไฟล์เดิม ส่ง SNS เตือน แล้วโหลดข้อมูลเที่ยวต่อ
+- **ล้มเหลว:** retry 2 ครั้ง → เดือนที่พังไม่หยุดเดือนอื่น → จบรอบแล้ว SNS แจ้งรายชื่อเดือนที่พังพร้อมสาเหตุ และ execution เป็น `Failed` · รอบถัดไปจะเก็บตกให้เอง
+- **EventBridge รายเดือน** เตรียมไว้ (ปิดอยู่) เก็บทุกไฟล์ที่ขาดใน 12 เดือนล่าสุด
 
 <details>
 <summary>โครงสร้าง repo</summary>
@@ -93,15 +102,16 @@ flowchart LR
 infra/          template.yaml (CloudFormation), deploy.sh, teardown.sh
 orchestration/  state_machine.json
 src/lib/        taxi_types.py (column map + กฎ DQ), job_utils.py, lake.py
+                plan.py, reference_files.py (Lambda 2 ตัว ใช้โค้ดในโฟลเดอร์นี้ร่วมกัน)
 src/ingestion/  ingest.py
-src/transform/  bronze_to_silver.py, silver_to_gold.py, dim_zone.py
+src/transform/  bronze_to_silver.py, silver_to_gold.py
 sql/            ddl.sql, q_h1..q_h5.sql, q_dq_summary.sql, q_iceberg_snapshots.sql, ...
 scripts/        export_samples.py (Athena → samples/)
 samples/        ผลที่ export + taxi_zones.geojson
 app/            streamlit_app.py (อ่าน samples/ ไม่ต้องต่อ AWS)
 docs/evidence/  ภาพหน้าจอการรัน
-tests/          test_mapping.py (Python ล้วน), test_spark_rules.py (local Spark)
-.github/        CI: ruff + pytest บน Python 3.9 / 3.10 + Spark 3.3
+tests/          test_mapping.py, test_plan.py, test_state_machine.py (Python ล้วน), test_spark_rules.py (local Spark + Iceberg)
+.github/        CI: ruff + pytest บน Python 3.9 / 3.10 + Spark 3.3, cfn-lint
 ```
 
 </details>
@@ -124,7 +134,7 @@ streamlit run app/streamlit_app.py
 ruff check . && python -m pytest tests
 ```
 
-test ของ Spark (`tests/test_spark_rules.py`) จะ skip ถ้าไม่มี pyspark ให้รันใน venv แยกที่ตรงกับ Glue 4.0 (Python 3.10 + Spark 3.3) ต้องมี Java 8/11/17 และตั้ง `JAVA_HOME` ไว้ CI รันชุดเดียวกันนี้ให้ทุก PR
+test ของ Spark (`tests/test_spark_rules.py`) จะ skip ถ้าไม่มี pyspark ให้รันใน venv แยกที่ตรงกับ Glue 4.0 (Python 3.10 + Spark 3.3) ต้องมี Java 8/11/17 และตั้ง `JAVA_HOME` ไว้ CI รันชุดเดียวกันนี้ให้ทุก PR (รอบแรกจะโหลด Iceberg jar จาก Maven)
 
 | ไฟล์ | ใช้กับ |
 | --- | --- |
@@ -151,7 +161,7 @@ export BUCKET=nyc-taxi-lake-<suffix> ATHENA_BUCKET=nyc-taxi-athena-<suffix> ALER
 export LAB_ROLE_ARN=arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):role/LabRole
 ```
 
-2. Deploy (stack + upload `src/`) แล้วกดยืนยันอีเมล SNS:
+2. Deploy (stack + upload `src/`) แล้วกดยืนยันอีเมล SNS (อย่า deploy ขณะมี execution รันอยู่):
 
 ```bash
 infra/deploy.sh
@@ -161,13 +171,20 @@ infra/deploy.sh
 export SFN_ARN=$(aws cloudformation describe-stacks --stack-name nyc-taxi-pipeline --query "Stacks[0].Outputs[?OutputKey=='StateMachineArn'].OutputValue" --output text)
 ```
 
-3. รัน H1 2024 ครบ 4 ประเภท (smoke test: ใส่ `["2024-01"]` กับ `["green"]` ก่อนได้):
+3. โหลด H1 2024 เฉพาะส่วนที่ยังขาด:
 
 ```bash
-aws stepfunctions start-execution --state-machine-arn "$SFN_ARN" --input '{"months":["2024-01","2024-02","2024-03","2024-04","2024-05","2024-06"],"taxi_types":["yellow","green","fhv","hvfhv"]}'
+aws stepfunctions start-execution --state-machine-arn "$SFN_ARN" --input '{"start_month":"2024-01","end_month":"2024-06"}'
 ```
 
-4. Export ผลจาก Athena → `samples/`:
+| input | ผล |
+| --- | --- |
+| `{"start_month":"2024-01","end_month":"2024-06"}` | โหลดเฉพาะเดือน/ประเภทที่ขาดในช่วงนี้ (ไม่ใส่ `end_month` = ถึงเดือนปัจจุบัน) |
+| `{}` | เหมือนด้านบน สำหรับ 12 เดือนล่าสุด |
+| `{"months":["2024-05"]}` | โหลดเดือนที่ระบุใหม่ แม้เคยโหลดแล้ว · ถ้าไม่มีไฟล์ต้นทางเลยจะ error |
+| เพิ่ม `"taxi_types":["green"]` | จำกัดประเภท ใช้ได้กับทุกแบบ (ค่าเริ่มต้นคือทั้ง 4 ประเภท) |
+
+4. สร้างตาราง `dq_reports` และ `dim_zone` ตาม [`sql/ddl.sql`](sql/ddl.sql) แล้ว export ผลจาก Athena → `samples/`:
 
 ```bash
 python scripts/export_samples.py --bucket "$BUCKET" --athena-results-bucket "$ATHENA_BUCKET"
@@ -214,13 +231,15 @@ infra/teardown.sh
 
 **คืนปรับเวลา:** เวลาใน TLC เป็นเวลานิวยอร์กและไม่บอก offset คืนวันอาทิตย์แรกของ พ.ย. นาฬิกาย้อนจาก 02:00 เป็น 01:00 เที่ยวปกติจึงอาจมีเวลาลงก่อนเวลาขึ้นได้ `dropoff_before_pickup` จึงไม่ใช้เมื่อทั้งสองเวลาอยู่ในช่วง 01:00–02:00 ของคืนนั้น (ข้อจำกัด: แถวที่ผิดจริงในชั่วโมงนั้นจะผ่านด้วย)
 
-**Gate:** เดือนนั้นได้ FAIL เมื่อเข้าข้อใดข้อหนึ่ง
+**Gate:** ประเภทนั้นของเดือนนั้นได้ FAIL เมื่อเข้าข้อใดข้อหนึ่ง
 
 - จำนวนแถวที่อ่านได้ไม่เท่ากับ parquet footer พอดี (`footer_match = false`) เช่น มีไฟล์เกินในโฟลเดอร์หรืออ่านได้ไม่ครบ
 - คอลัมน์ที่ควรมีหายไปจากไฟล์ ชื่อที่หายอยู่ใน `missing_columns` · ยกเว้น `congestion_surcharge`, `airport_fee`, `cbd_congestion_fee` ที่มีเฉพาะบางยุค (บันทึกไว้แต่ไม่ทำให้ FAIL)
 - `written_rows == 0` หรือ `reject_rate > 10%`
 
-เขียนรายงานก่อนเสมอ และเดือนที่ไม่ผ่านจะไม่ลง Silver
+ตรวจและเขียนแยกทีละประเภท ประเภทที่ FAIL ไม่ลง Silver แต่ประเภทอื่นของเดือนนั้นลง Silver และ Gold ตามปกติ เดือนนั้นยังนับว่าพัง (SNS + execution `Failed`) และรอบถัดไปจะลองเฉพาะประเภทที่ขาด · รายงาน PASS เขียนหลังลง Silver สำเร็จเท่านั้น จึงไม่มีรายงาน PASS ที่ไม่มีข้อมูล
+
+**เพิ่มคอลัมน์:** เพิ่มใน `CANONICAL_COLUMNS` ได้เลย job จะ `ALTER TABLE ... ADD COLUMNS` ให้ตารางเดิมเอง แถวเก่าเป็น `null` จนกว่าจะโหลดเดือนนั้นใหม่
 
 **ผล H1 2024** — [`dq_summary.csv`](samples/dq_summary.csv), [`answer_h4.csv`](samples/answer_h4.csv): ผ่านครบ **24/24** (เดือน × ประเภท) และยอด Gold = Silver ทุกชุด
 

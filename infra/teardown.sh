@@ -6,7 +6,7 @@ STACK="${STACK:-nyc-taxi-pipeline}"
 for b in "$BUCKET" "$ATHENA_BUCKET" "${BUCKET}-artifacts"; do
   aws s3 rm "s3://$b" --recursive || true
 done
-# Iceberg tables are created by the jobs, not the stack: drop them so the database can be deleted.
+# Tables are created by the jobs and sql/ddl.sql, not the stack: drop them so the database can be deleted.
 for t in trips_clean fact_zone_month dim_zone dq_reports; do
   aws glue delete-table --database-name nyc_taxi --name "$t" 2>/dev/null || true
 done

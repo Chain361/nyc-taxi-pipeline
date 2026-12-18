@@ -64,6 +64,7 @@ Resources:
         PythonVersion: "3.9"
         ScriptLocation: !Sub s3://${BucketName}/scripts/ingestion/ingest.py
       MaxCapacity: 1
+      Timeout: 60  # minutes; job timeouts match TimeoutSeconds in state_machine.json
       ExecutionProperty:
         MaxConcurrentRuns: !Ref MaxConcurrency
       DefaultArguments:
@@ -71,8 +72,6 @@ Resources:
         --extra-py-files: !Sub s3://${BucketName}/scripts/lib/job_utils.py,s3://${BucketName}/scripts/lib/taxi_types.py
         --BUCKET: !Ref BucketName
         --TAXI_TYPES: !Ref TaxiTypes
-        --ZONE_LOOKUP_URL: !Ref ZoneLookupUrl
-        --ZONES_GEOJSON_URL: !Ref ZonesGeoJsonUrl
 
   SilverJob:
     Type: AWS::Glue::Job
@@ -86,6 +85,7 @@ Resources:
         ScriptLocation: !Sub s3://${BucketName}/scripts/transform/bronze_to_silver.py
       WorkerType: G.1X
       NumberOfWorkers: 4
+      Timeout: 60
       ExecutionProperty:
         MaxConcurrentRuns: !Ref MaxConcurrency
       DefaultArguments:
@@ -108,6 +108,7 @@ Resources:
         ScriptLocation: !Sub s3://${BucketName}/scripts/transform/silver_to_gold.py
       WorkerType: G.1X
       NumberOfWorkers: 2
+      Timeout: 30
       ExecutionProperty:
         MaxConcurrentRuns: !Ref MaxConcurrency
       DefaultArguments:
@@ -116,23 +117,36 @@ Resources:
         --BUCKET: !Ref BucketName
         --enable-continuous-cloudwatch-log: "true"
 
-  DimZoneJob:
-    Type: AWS::Glue::Job
+  # `aws cloudformation package` zips src/lib and uploads it. boto3 and urllib3 come with the Lambda runtime.
+  PlanFunction:
+    Type: AWS::Lambda::Function
     Properties:
-      Name: nyc-taxi-dim-zone
+      FunctionName: nyc-taxi-plan
       Role: !Ref LabRoleArn
-      GlueVersion: "4.0"
-      Command:
-        Name: glueetl
-        PythonVersion: "3"
-        ScriptLocation: !Sub s3://${BucketName}/scripts/transform/dim_zone.py
-      WorkerType: G.1X
-      NumberOfWorkers: 2
-      DefaultArguments:
-        --datalake-formats: iceberg
-        --extra-py-files: !Sub s3://${BucketName}/scripts/lib/job_utils.py,s3://${BucketName}/scripts/lib/taxi_types.py,s3://${BucketName}/scripts/lib/lake.py
-        --BUCKET: !Ref BucketName
-        --enable-continuous-cloudwatch-log: "true"
+      Runtime: python3.13
+      Handler: plan.handler
+      Code: ../src/lib
+      MemorySize: 256
+      Timeout: 900
+      Environment:
+        Variables:
+          BUCKET: !Ref BucketName
+
+  ReferenceFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: nyc-taxi-reference-files
+      Role: !Ref LabRoleArn
+      Runtime: python3.13
+      Handler: reference_files.handler
+      Code: ../src/lib
+      MemorySize: 256
+      Timeout: 600
+      Environment:
+        Variables:
+          BUCKET: !Ref BucketName
+          ZONE_LOOKUP_URL: !Ref ZoneLookupUrl
+          ZONES_GEOJSON_URL: !Ref ZonesGeoJsonUrl
 
   AlertTopic:
     Type: AWS::SNS::Topic
@@ -152,20 +166,21 @@ Resources:
         IngestJob: !Ref IngestJob
         SilverJob: !Ref SilverJob
         GoldJob: !Ref GoldJob
-        DimZoneJob: !Ref DimZoneJob
+        PlanFunction: !Ref PlanFunction
+        ReferenceFunction: !Ref ReferenceFunction
         AlertTopicArn: !Ref AlertTopic
 
   MonthlySchedule:
     Type: AWS::Events::Rule
     Properties:
-      Description: Monthly run for the newest TLC month (disabled by default).
+      Description: Monthly run for every unloaded file of the last 12 months (disabled by default).
       ScheduleExpression: cron(0 6 5 * ? *)
       State: DISABLED
       Targets:
         - Id: pipeline
           Arn: !Ref StateMachine
           RoleArn: !Ref LabRoleArn
-          Input: !Sub '{"months": ["latest"], "taxi_types": ${TaxiTypes}}'
+          Input: !Sub '{"taxi_types": ${TaxiTypes}}'
 
 Outputs:
   DataBucketName:
