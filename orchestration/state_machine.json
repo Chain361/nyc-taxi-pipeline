@@ -129,7 +129,7 @@
       "Arguments": {
         "TopicArn": "${AlertTopicArn}",
         "Subject": "NYC taxi pipeline: some months failed",
-        "Message": "{% 'Any month of this run that is not listed was loaded.\n\n' & $join($states.input.results[status = 'FAILED'].(year_month & ': ' & errors), '\n\n') %}"
+        "Message": "{% 'Any month of this run that is not listed was loaded.\\n\\n' & $join($states.input.results[status = 'FAILED'].(year_month & ': ' & errors), '\\n\\n') %}"
       },
       "Next": "PipelineFailed"
     },
