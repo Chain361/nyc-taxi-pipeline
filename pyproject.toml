@@ -1,0 +1,12 @@
+# Tool config only (not a package). Glue jobs import modules flat from src/lib and src/transform.
+[tool.ruff]
+target-version = "py39"  # lowest runtime: Glue pythonshell (ingest)
+line-length = 120
+src = ["src/lib", "src/transform", "src/ingestion"]  # flat imports (job_utils, lake, taxi_types) are first-party
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src/lib", "src/transform"]
+markers = ["spark: needs local Spark 3.3 + Java (requirements-spark.txt)"]

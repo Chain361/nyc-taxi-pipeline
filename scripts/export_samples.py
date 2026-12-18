@@ -17,7 +17,8 @@ SQL_DIR, SAMPLES_DIR = ROOT / "sql", ROOT / "samples"
 
 # output csv -> sql file (or inline query)
 EXPORTS = {
-    "fact_zone_month.csv": "SELECT * FROM nyc_taxi.fact_zone_month WHERE year_month BETWEEN '2024-01' AND '2024-06' ORDER BY year_month, taxi_type, pickup_location_id",
+    "fact_zone_month.csv": ("SELECT * FROM nyc_taxi.fact_zone_month WHERE year_month BETWEEN '2024-01' AND '2024-06' "
+                            "ORDER BY year_month, taxi_type, pickup_location_id"),
     "silver_sample_100.csv": "q_silver_sample.sql",
     "dq_summary.csv": "q_dq_summary.sql",
     "answer_original_h1_2024.csv": "q_original_h1_2024.sql",
@@ -47,7 +48,7 @@ def main() -> None:
     except (ClientError, NoCredentialsError) as e:
         raise SystemExit(f"AWS credentials not usable ({e}).\n"
                          "Copy fresh ones from Learner Lab > AWS Details > AWS CLI into ~/.aws/credentials, "
-                         "then check with: aws sts get-caller-identity")
+                         "then check with: aws sts get-caller-identity") from e
 
     cursor = connect(s3_staging_dir=f"s3://{args.athena_results_bucket}/export/", region_name=args.region,
                      cursor_class=PandasCursor).cursor()

@@ -1,8 +1,11 @@
-# Local tooling: export_samples.py, tests. Glue jobs use the Glue runtime (pyspark, boto3, pyarrow, requests).
-boto3>=1.34.0
-requests>=2.31.0
-pyarrow>=15.0.0
-pyathena[pandas]>=3.0.0
-pandas>=2.1.0
-pytest>=8.0.0
+# Local tooling on the dev machine: export_samples.py, dashboard, lint, unit tests.
+# Glue jobs do not use this file: they run on the Glue runtime (pyspark, boto3, pyarrow, requests).
+# Glue-compatible test env (Python 3.9/3.10 + Spark 3.3): requirements-spark.txt
+boto3==1.44.3
+requests==2.34.2
+pyarrow==26.0.1
+pyathena[pandas]==4.2.1
+pandas==3.1.1
+pytest==9.2.0
+ruff==0.17.6
 -r app/requirements.txt

@@ -100,14 +100,15 @@ scripts/        export_samples.py (Athena → samples/)
 samples/        ผลที่ export + taxi_zones.geojson
 app/            streamlit_app.py (อ่าน samples/ ไม่ต้องต่อ AWS)
 docs/evidence/  ภาพหน้าจอการรัน
-tests/          test_mapping.py
+tests/          test_mapping.py (Python ล้วน), test_spark_rules.py (local Spark)
+.github/        CI: ruff + pytest บน Python 3.9 / 3.10 + Spark 3.3
 ```
 
 </details>
 
 ## 3. ติดตั้งและรัน
 
-ต้องมี: AWS Academy Learner Lab (`us-east-1`), AWS CLI v2, bash (Git Bash บน Windows), Python ≥ 3.10
+ต้องมี: AWS Academy Learner Lab (`us-east-1`), AWS CLI v2, bash (Git Bash บน Windows), Python ≥ 3.11
 
 **ดูผลอย่างเดียว (ไม่ต้องมี AWS)**
 
@@ -120,7 +121,22 @@ streamlit run app/streamlit_app.py
 ```
 
 ```bash
-python -m pytest tests
+ruff check . && python -m pytest tests
+```
+
+test ของ Spark (`tests/test_spark_rules.py`) จะ skip ถ้าไม่มี pyspark ให้รันใน venv แยกที่ตรงกับ Glue 4.0 (Python 3.10 + Spark 3.3) ต้องมี Java 8/11/17 และตั้ง `JAVA_HOME` ไว้ CI รันชุดเดียวกันนี้ให้ทุก PR
+
+| ไฟล์ | ใช้กับ |
+| --- | --- |
+| `requirements.txt` | venv หลักบนเครื่อง (เครื่องมือ, dashboard, test ที่ไม่ใช้ Spark) |
+| `requirements-spark.txt` | `.venv-spark` และ CI (Python 3.9/3.10 + `pyspark==3.3.4`) |
+
+```bash
+uv venv .venv-spark --python 3.10 && uv pip install --python .venv-spark -r requirements-spark.txt
+```
+
+```bash
+.venv-spark/Scripts/python -m pytest tests
 ```
 
 **รัน pipeline เต็ม**

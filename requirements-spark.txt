@@ -1,0 +1,7 @@
+# Test env that matches Glue: Python 3.9 (pythonshell) / 3.10 (Glue 4.0) + Spark 3.3. Used by CI and .venv-spark.
+# Pins are the newest versions that still install on Python 3.9.
+pyspark==3.3.4
+pytest==8.4.2
+pandas==2.3.3
+boto3==1.42.97
+ruff==0.17.6

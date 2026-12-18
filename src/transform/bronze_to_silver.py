@@ -10,8 +10,19 @@ from pyspark.sql import functions as F
 
 from job_utils import parse_args, parse_taxi_types, read_json, resolve_year_month, write_json
 from lake import build_spark, write_month
-from taxi_types import (CANONICAL_COLUMNS, FLAG_RULES, NEGATIVE_AMOUNT_COLUMNS, REJECT_RULES, SHARED_FLAG,
-                        bronze_prefix, dq_report_key, manifest_key, month_bounds, resolve_columns, rule_applies)
+from taxi_types import (
+    CANONICAL_COLUMNS,
+    FLAG_RULES,
+    NEGATIVE_AMOUNT_COLUMNS,
+    REJECT_RULES,
+    SHARED_FLAG,
+    bronze_prefix,
+    dq_report_key,
+    manifest_key,
+    month_bounds,
+    resolve_columns,
+    rule_applies,
+)
 
 
 def to_canonical(raw: DataFrame, taxi_type: str, source_file: str) -> DataFrame:

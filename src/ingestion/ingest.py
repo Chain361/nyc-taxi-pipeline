@@ -42,7 +42,9 @@ def source_size(url: str) -> int | None:
 
 
 def upload(url: str, bucket: str, key: str) -> None:
-    """Stream url -> S3, skipping only when a copy of the known source size exists; a truncated upload is deleted and raises."""
+    """Stream url -> S3, skipping only when a copy of the known source size exists.
+
+    A truncated upload is deleted and raises."""
     expected = source_size(url)
     existing = s3_size(bucket, key)
     # Unknown source size -> always re-download (only small reference files); never trust a stale copy.
@@ -56,7 +58,7 @@ def upload(url: str, bucket: str, key: str) -> None:
     actual = s3_size(bucket, key)
     if expected is not None and actual != expected:
         s3.delete_object(Bucket=bucket, Key=key)
-        raise IOError(f"Truncated upload {key}: {actual} of {expected} bytes")
+        raise OSError(f"Truncated upload {key}: {actual} of {expected} bytes")
     print(f"[OK] {url} -> s3://{bucket}/{key} ({actual} bytes)")
 
 

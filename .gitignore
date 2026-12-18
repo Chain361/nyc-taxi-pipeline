@@ -4,6 +4,7 @@
 
 # Python
 .venv/
+.venv-spark/
 __pycache__/
 *.py[cod]
 .ipynb_checkpoints/
