@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Usage: BUCKET=... ATHENA_BUCKET=... infra/teardown.sh   (deletes ALL data in both buckets)
+# Usage: BUCKET=... ATHENA_BUCKET=... infra/teardown.sh   (deletes ALL data in every bucket)
 set -euo pipefail
 : "${BUCKET:?}" "${ATHENA_BUCKET:?}"
 STACK="${STACK:-nyc-taxi-pipeline}"
-for b in "$BUCKET" "$ATHENA_BUCKET" "${BUCKET}-artifacts"; do
+for b in "$BUCKET" "$ATHENA_BUCKET" "${BUCKET}-dashboard" "${BUCKET}-artifacts"; do
   aws s3 rm "s3://$b" --recursive || true
 done
 # Tables are created by the jobs and sql/ddl.sql, not the stack: drop them so the database can be deleted.

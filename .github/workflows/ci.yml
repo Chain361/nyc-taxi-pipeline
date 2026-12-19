@@ -14,6 +14,18 @@ jobs:
       # W3002: local paths (Lambda code, state machine) are uploaded by `aws cloudformation package`.
       - run: pipx run cfn-lint==1.64.0 infra/template.yaml -i W3002
 
+  app:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - run: pytest -v tests/test_app.py
+
   test:
     # Matches the Glue runtimes: pythonshell (ingest) = 3.9, Glue 4.0 (Spark 3.3) = 3.10.
     # ubuntu-24.04, not -latest: setup-python has no Python 3.9 build for Ubuntu 26.04.

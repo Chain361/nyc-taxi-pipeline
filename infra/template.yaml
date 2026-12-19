@@ -47,6 +47,29 @@ Resources:
             Status: Enabled
             ExpirationInDays: 7
 
+  # Public on purpose: the dashboard reads its summary files from here without credentials. Trip totals only.
+  DashboardBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub ${BucketName}-dashboard
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: false
+        RestrictPublicBuckets: false
+
+  DashboardBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DashboardBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: s3:GetObject  # read a known file; no listing, no writing
+            Resource: !Sub ${DashboardBucket.Arn}/*
+
   Database:
     Type: AWS::Glue::Database
     Properties:
@@ -148,6 +171,21 @@ Resources:
           ZONE_LOOKUP_URL: !Ref ZoneLookupUrl
           ZONES_GEOJSON_URL: !Ref ZonesGeoJsonUrl
 
+  DashboardFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: nyc-taxi-dashboard-files
+      Role: !Ref LabRoleArn
+      Runtime: python3.13
+      Handler: dashboard_files.handler
+      Code: ../src/lib
+      MemorySize: 256
+      Timeout: 300
+      Environment:
+        Variables:
+          ATHENA_BUCKET: !Ref AthenaResultsBucket
+          DASHBOARD_BUCKET: !Ref DashboardBucket
+
   AlertTopic:
     Type: AWS::SNS::Topic
     Properties:
@@ -168,6 +206,7 @@ Resources:
         GoldJob: !Ref GoldJob
         PlanFunction: !Ref PlanFunction
         ReferenceFunction: !Ref ReferenceFunction
+        DashboardFunction: !Ref DashboardFunction
         AlertTopicArn: !Ref AlertTopic
 
   MonthlySchedule:
@@ -189,3 +228,5 @@ Outputs:
     Value: !Ref AthenaResultsBucket
   StateMachineArn:
     Value: !Ref StateMachine
+  DashboardDataUrl:
+    Value: !Sub https://${DashboardBucket.RegionalDomainName}
