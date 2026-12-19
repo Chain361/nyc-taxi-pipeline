@@ -67,6 +67,8 @@ flowchart LR
     end
     R -. โหลดไม่ได้: เตือนแล้วทำต่อ .-> SNS[SNS email]
     MAP -. เดือนที่พัง .-> SNS
+    MAP --> PUB[dashboard_files<br/>Lambda]
+    P -- ไม่มีงานค้าง --> PUB
   end
   TLC -. HEAD: มีไฟล์ไหม .-> P
   DQ -. type ไหน PASS แล้ว .-> P
@@ -80,7 +82,9 @@ flowchart LR
   DQ -. เทียบยอด .-> G
   R --> DZ[(Bronze S3<br/>lookup CSV = dim_zone<br/>GeoJSON)]
   GF --> V[view<br/>fact_zone_month]
-  GF & V & DZ & DQ --> ATH[Athena sql/] --> SM[samples/*.csv] --> APP[Streamlit]
+  GF -- ยอดสรุป --> PUB --> DB[(S3 สาธารณะ<br/>เฉพาะไฟล์สรุป)] --> APP[Streamlit]
+  GF & V & DZ & DQ --> ATH[Athena sql/] --> SM[samples/*.csv<br/>หลักฐาน H1 2024]
+  SM -. ใช้แทนเมื่อ S3 ล่ม .-> APP
 ```
 
 | Layer  | ตาราง / ที่เก็บ                                                   | ทำอะไร                                                               |
@@ -92,11 +96,12 @@ flowchart LR
 | อ้างอิง | `nyc_taxi.dim_zone` (external table ชี้ไปที่ `bronze/lookup/`)     | ชื่อโซน/borough จาก CSV ของ TLC โดยตรง                               |
 
 - **ทีละเดือน + idempotent:** ทุก job รับ `--YEAR_MONTH` และเขียนทับเฉพาะ partition เดือนนั้น (`overwritePartitions`) → รันซ้ำผลเท่าเดิม
-- **วางแผนก่อนรัน** ([`plan.py`](src/lib/plan.py)): แต่ละเดือน × ประเภท ดูว่ามี DQ report ที่ PASS แล้วหรือยัง และ TLC มีไฟล์ไหม แล้วส่งต่อเฉพาะที่ขาด · รอบรายเดือน, การเก็บตก และ backfill ใช้ทางเดียวกัน · ไม่มีงานค้าง → จบเป็น `Succeeded` โดยไม่เปิด Glue
+- **วางแผนก่อนรัน** ([`plan.py`](src/lib/plan.py)): แต่ละเดือน × ประเภท ดูว่ามี DQ report ที่ PASS แล้วหรือยัง และ TLC มีไฟล์ไหม แล้วส่งต่อเฉพาะที่ขาด · รอบรายเดือน, การเก็บตก และ backfill ใช้ทางเดียวกัน · ไม่มีงานค้าง → จบเป็น `Succeeded` โดยไม่เปิด Glue (อัปเดตแค่ไฟล์ของ dashboard)
 - **เดือนถือว่าเสร็จเมื่อถึง Gold:** Silver วาง `manifest/year_month=/gold_pending.json` ก่อนเขียน และ Gold ลบเมื่อเขียนเสร็จและยอดตรงกับ DQ report ถ้าไฟล์นี้ค้างอยู่ รอบถัดไปจะโหลดเดือนนั้นใหม่แม้ DQ report จะ PASS
 - **Gold ตรวจยอดตัวเอง:** ผลรวม `trips` ต่อประเภทต้องเท่ากับ `written_rows` ใน DQ report ที่ PASS ไม่อย่างนั้น job ล้ม · ประเภทที่ report เป็น FAIL หรือไม่มี report จะไม่ถูกเทียบ (report นั้นไม่ได้บอกว่าใน Silver มีอะไรอยู่) แค่บันทึกใน log และรอบถัดไปที่ครอบคลุมเดือนนั้นจะโหลดประเภทนั้นใหม่
 - **ไฟล์อ้างอิงแยกจากข้อมูลเที่ยว** ([`reference_files.py`](src/lib/reference_files.py)): โหลด zone lookup และ GeoJSON ครั้งเดียวต่อรอบ ถ้าล้มจะใช้ไฟล์เดิม ส่ง SNS เตือน แล้วโหลดข้อมูลเที่ยวต่อ
 - **ล้มเหลว:** retry 2 ครั้ง → เดือนที่พังไม่หยุดเดือนอื่น → จบรอบแล้ว SNS แจ้งรายชื่อเดือนที่พังพร้อมสาเหตุ และ execution เป็น `Failed` · รอบถัดไปจะเก็บตกให้เอง
+- **Dashboard อัปเดตเองหลังทุกรอบ** ([`dashboard_files.py`](src/lib/dashboard_files.py)): สรุปยอดจาก Gold เป็นไฟล์เล็กๆ ลง bucket `<bucket>-dashboard` แล้ว Streamlit โหลดใหม่ทุก 3 นาที ข้อมูลใหม่จึงขึ้นหน้าเว็บภายในราว 7 นาทีหลังโหลดเดือนเสร็จ · bucket นี้**เปิดให้ทุกคนอ่านได้** จึงเก็บแค่ยอดรวม ห้ามใส่ข้อมูลรายเที่ยว · ทำทุกรอบแม้ไม่มีเดือนใหม่ ถ้าล้มจะส่ง SNS เตือน ข้อมูลเที่ยวไม่กระทบ และรอบถัดไปจะซ่อมให้เอง
 - **EventBridge รายเดือน** เตรียมไว้ (ปิดอยู่) เก็บทุกไฟล์ที่ขาดใน 12 เดือนล่าสุด
 
 **เวลาเป็นเวลานิวยอร์ก:** `pickup_datetime`, `dropoff_datetime` และ `pickup_hour` คือเวลาตามนาฬิกาในนิวยอร์ก แม้ Athena จะแสดงเป็น `UTC` **ห้ามแปลงเขตเวลาซ้ำ** ใช้ `hour(pickup_hour)` ได้ตรงๆ (ตัวอย่าง: [`q_hour_of_day.sql`](sql/q_hour_of_day.sql)) · คืนปรับเวลาเดือน พ.ย. ชั่วโมง 01:00 เกิดขึ้นสองรอบ แถว 01:00 ของคืนนั้นจึงรวมเวลาจริงสองชั่วโมงไว้ด้วยกัน
@@ -108,16 +113,16 @@ flowchart LR
 infra/          template.yaml (CloudFormation), deploy.sh, teardown.sh
 orchestration/  state_machine.json
 src/lib/        taxi_types.py (column map + กฎ DQ), job_utils.py, lake.py
-                plan.py, reference_files.py (Lambda 2 ตัว ใช้โค้ดในโฟลเดอร์นี้ร่วมกัน)
+                plan.py, reference_files.py, dashboard_files.py (Lambda 3 ตัว ใช้โค้ดในโฟลเดอร์นี้ร่วมกัน)
 src/ingestion/  ingest.py
 src/transform/  bronze_to_silver.py, silver_to_gold.py
 sql/            ddl.sql, q_h1..q_h5.sql, q_hour_of_day.sql, q_dq_summary.sql, q_iceberg_snapshots.sql, ...
 scripts/        export_samples.py (Athena → samples/)
 samples/        ผลที่ export + taxi_zones.geojson
-app/            streamlit_app.py (อ่าน samples/ ไม่ต้องต่อ AWS)
+app/            streamlit_app.py (อ่านไฟล์สรุปสาธารณะบน S3 ไม่ต้องมี credential, สำรองด้วย samples/)
 docs/evidence/  ภาพหน้าจอการรัน
-tests/          test_mapping.py, test_plan.py, test_state_machine.py, test_export_samples.py (Python ล้วน), test_spark_rules.py (local Spark + Iceberg)
-.github/        CI: ruff + pytest บน Python 3.9 / 3.10 + Spark 3.3, cfn-lint
+tests/          test_mapping.py, test_plan.py, test_state_machine.py, test_export_samples.py, test_dashboard_files.py (Python ล้วน), test_app.py (ต้องมี Streamlit), test_spark_rules.py (local Spark + Iceberg)
+.github/        CI: ruff + pytest บน Python 3.9 / 3.10 + Spark 3.3, test ของ dashboard, cfn-lint
 ```
 
 </details>
@@ -139,6 +144,8 @@ streamlit run app/streamlit_app.py
 ```bash
 ruff check . && python -m pytest tests
 ```
+
+Dashboard อ่านไฟล์ของ stack ที่ตั้งไว้ใน `DATA_URL` ([`streamlit_app.py`](app/streamlit_app.py)) ถ้าใช้ stack อื่น ให้ตั้ง `DASHBOARD_DATA_URL` เป็นค่า output `DashboardDataUrl` · ถ้าโหลดไม่ได้ หน้าเว็บจะเตือนและแสดงข้อมูล H1 2024 จาก `samples/`
 
 test ของ Spark (`tests/test_spark_rules.py`) จะ skip ถ้าไม่มี pyspark ให้รันใน venv แยกที่ตรงกับ Glue 4.0 (Python 3.10 + Spark 3.3) ต้องมี Java 8/11/17 และตั้ง `JAVA_HOME` ไว้ CI รันชุดเดียวกันนี้ให้ทุก PR (รอบแรกจะโหลด Iceberg jar จาก Maven)
 
@@ -196,7 +203,7 @@ aws stepfunctions start-execution --state-machine-arn "$SFN_ARN" --input '{"star
 python scripts/export_samples.py --bucket "$BUCKET" --athena-results-bucket "$ATHENA_BUCKET"
 ```
 
-เลือกช่วงเดือนอื่นได้ด้วย `--from 2023-11 --to 2024-03` (ค่าเริ่มต้นคือ 2024-01 ถึง 2024-06) ผลจะ**เขียนทับ** `samples/` ซึ่ง README และ dashboard ใช้ตอบเรื่อง H1 2024 · ถ้ารัน `sql/q_*.sql` ใน Athena เอง ให้แทน `<FROM>` และ `<TO>` ด้วยเดือน เช่น `2024-01`
+เลือกช่วงเดือนอื่นได้ด้วย `--from 2023-11 --to 2024-03` (ค่าเริ่มต้นคือ 2024-01 ถึง 2024-06) ผลจะ**เขียนทับ** `samples/` ซึ่ง README ใช้ตอบเรื่อง H1 2024 และ dashboard ใช้เป็นข้อมูลสำรอง · ถ้ารัน `sql/q_*.sql` ใน Athena เอง ให้แทน `<FROM>` และ `<TO>` ด้วยเดือน เช่น `2024-01`
 
 5. ลบ resource:
 
@@ -260,7 +267,7 @@ infra/teardown.sh
 
 ## 6. ตัวอย่างข้อมูลพร้อมใช้
 
-ทุกไฟล์ใน [`samples/`](samples/) export จาก Athena ด้วย `scripts/export_samples.py` และ Dashboard อ่านจากที่นี่
+ทุกไฟล์ใน [`samples/`](samples/) export จาก Athena ด้วย `scripts/export_samples.py` ใช้เป็นหลักฐานของ H1 2024 และเป็นข้อมูลสำรองของ Dashboard
 
 | ไฟล์                                                     | คืออะไร                                 | SQL                         |
 | -------------------------------------------------------- | --------------------------------------- | --------------------------- |
@@ -294,7 +301,7 @@ infra/teardown.sh
 2. **ประมวลผลทีละเดือน + กรอง pickup นอกเดือนทิ้ง** — `overwritePartitions` ทำให้รันซ้ำได้ และ session Learner Lab มี 4 ชม. จึงต้องแบ่งรันต่อจากที่ค้างได้ ถ้าไม่กรอง เที่ยวข้ามเดือนในไฟล์ ก.พ. จะไปเขียนทับข้อมูลเดือน ม.ค.
 3. **DQ แบบ reject/flag + รายงาน แทนการกรองทิ้งเงียบๆ** — S1 กรอง `passenger_count > 0` ทำให้ yellow หายไป ~2.2M เที่ยวโดยไม่รู้ตัว ตอนนี้ทุกแถวที่ถูกตัดมีตัวเลขในรายงานและมี gate ให้ job fail
 4. **วัดด้วยจำนวนเที่ยว และ Gold เก็บแค่ `trips`/`shared_trips`** — ค่าโดยสารแต่ละประเภทนิยามไม่เหมือนกัน (fhv ไม่มีเลย) จึงเทียบรายได้ไม่ได้ ตัด KPI ที่ไม่ได้ใช้ตอบคำถามออก
-5. **CloudFormation + Streamlit อ่านจาก `samples/`** — deploy/teardown ได้ด้วยคำสั่งเดียว และผู้ตรวจเปิด dashboard ได้โดยไม่ต้องมี AWS credential
+5. **CloudFormation + Streamlit อ่านไฟล์สรุปสาธารณะ** — deploy/teardown ได้ด้วยคำสั่งเดียว และ dashboard ไม่ต้องเก็บ AWS credential (ของ Learner Lab หมดอายุทุก session) ถ้าไม่มี AWS ก็ยังเปิดดู H1 2024 จาก `samples/` ได้
 
 ## 9. Submission 1 → 2
 
