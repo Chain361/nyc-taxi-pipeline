@@ -10,6 +10,7 @@ pytest.importorskip("pyspark")
 
 from pyspark.sql import SparkSession  # noqa: E402
 from pyspark.sql import types as T  # noqa: E402
+from pyspark.sql.utils import AnalysisException  # noqa: E402
 
 import bronze_to_silver  # noqa: E402
 import lake  # noqa: E402
@@ -137,12 +138,26 @@ def test_file_without_a_mapped_column(spark, absent, canonical, status):
     assert (report["status"], report["missing_columns"]) == (status, [canonical])
 
 
+def test_early_fhv_placeholder_dropoff_becomes_null_and_is_kept(spark):
+    """fhv up to 2017-05 has 1989-01-01 00:00:00 as dropoff; a real dropoff before the pickup is still rejected."""
+    dropoffs = [datetime(1989, 1, 1), datetime(1989, 1, 1), datetime(2015, 1, 5, 10, 15), datetime(2015, 1, 5, 9, 0)]
+    raw = spark.createDataFrame(
+        [("B00001", datetime(2015, 1, 5, 10, 0), d, 5, 6, None) for d in dropoffs],
+        "dispatching_base_num string, pickup_datetime timestamp, dropOff_datetime timestamp, PUlocationID int, "
+        "DOlocationID int, SR_Flag int")
+    canonical = to_canonical(raw, "fhv", "test")
+    assert [r.dropoff_datetime for r in canonical.collect()] == [None, None, *dropoffs[2:]]
+    counts = count_rules(canonical, reject_conditions("fhv", "2015-01"), flag_conditions("fhv"))
+    assert (counts["written_rows"], counts["r_dropoff_before_pickup"], counts["f_dropoff_missing"]) == (3, 1, 2)
+
+
 def test_flag_rules_per_case(spark):
     cases = {
         "clean": (row(), set()),
         "null_passengers": (row(passenger_count=None), {"passenger_count_invalid"}),
         "zero_passengers": (row(passenger_count=0), {"passenger_count_invalid"}),
         "null_zone": (row(pickup_location_id=None), {"pickup_location_null"}),
+        "null_dropoff": (row(dropoff_datetime=None), {"dropoff_missing"}),
         "shared": (row(is_shared=True), {"shared"}),
     }
     results = evaluate(spark, [r for r, _ in cases.values()], flag_conditions("yellow"))
@@ -152,7 +167,7 @@ def test_flag_rules_per_case(spark):
 
 def test_only_applicable_rules_are_built():
     assert set(reject_conditions("fhv", "2024-02")) == {"out_of_month", "dropoff_before_pickup"}
-    assert set(flag_conditions("fhv")) == {"pickup_location_null", "shared"}
+    assert set(flag_conditions("fhv")) == {"pickup_location_null", "dropoff_missing", "shared"}
     assert "negative_distance" in reject_conditions("hvfhv", "2024-02")
 
 
@@ -233,6 +248,9 @@ def test_column_added_later_is_added_to_the_existing_table(spark):
     write("year_month string, fee double, trips int", [("2024-02", 0.5, 3)])
     rows = spark.table("glue.nyc_taxi.evolve").select("year_month", "trips", "fee").orderBy("year_month").collect()
     assert [tuple(r) for r in rows] == [("2024-01", 1, None), ("2024-02", 3, 0.5)]
+    # A column that is gone from the code must be dropped from the table by hand: the write fails until then.
+    with pytest.raises(AnalysisException, match="fee"):
+        write("year_month string, trips int", [("2024-02", 4)])
 
 
 def run_silver(monkeypatch, statuses, failing_write=None):

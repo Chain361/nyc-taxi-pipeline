@@ -32,7 +32,14 @@
 
 **นิยาม:** "ถูกใช้มากที่สุด" = จำนวนเที่ยว (แถวที่ผ่าน DQ) · แสดงผล 2 มุม: **taxi-only** (yellow+green เหมือน S1) และ **all types** เพราะตามกฎหมาย FHV/HVFHV ไม่ใช่แท็กซี่
 
-**ขอบเขต:** pipeline รองรับทุกเดือนตั้งแต่ **ก.พ. 2019** (ใบอนุญาต HVFHS เริ่มมีผล — ก่อนนั้น Uber/Lyft ปนอยู่ใน FHV) แต่รันจริงเฉพาะ **H1 2024** เพราะงบ/เวลา Learner Lab
+**ขอบเขต:** pipeline รองรับทุกเดือนตั้งแต่ **ม.ค. 2011** (เดือนแรกที่ไฟล์ yellow มีเลขโซน) แต่คำตอบใน README นี้ใช้เฉพาะ **H1 2024** เพราะงบ/เวลา Learner Lab
+
+**ความหมายเปลี่ยนตามยุค:** ก่อน **ก.พ. 2019** ยอด Uber/Lyft รวมอยู่ใน `fhv` ตั้งแต่เดือนนั้นแยกออกไปเป็น `hvfhv` กราฟระยะยาวจึงมีรอยกระโดดที่ไม่ได้แปลว่าคนเลิกใช้ ถ้าจะเทียบข้ามยุคให้ใช้ `fhv + hvfhv`
+
+| ประเภท | 2019-01 (แถวดิบ) | 2019-02 (แถวดิบ) |
+| ------ | ---------------: | ---------------: |
+| fhv    |       23,159,064 |        1,707,650 |
+| hvfhv  |                – |       20,159,102 |
 
 <details>
 <summary>การจับคู่คอลัมน์ของแต่ละประเภท → schema กลาง (กดเพื่อดู)</summary>
@@ -47,6 +54,12 @@
 | `pickup_location_id` | `PULocationID`          | `PULocationID`          | `PUlocationID`         | `PULocationID`            |
 | `is_shared`          | false                   | false                   | `SR_Flag = 1`          | `shared_match_flag = 'Y'` |
 | `trip_distance`      | `trip_distance`         | `trip_distance`         | –                      | `trip_miles`              |
+| `tip_amount`         | `tip_amount`            | `tip_amount`            | –                      | `tips`                    |
+| `tolls`              | `tolls_amount`          | `tolls_amount`          | –                      | `tolls`                   |
+| `fare_amount`        | `fare_amount`           | `fare_amount`           | –                      | –                         |
+| `base_passenger_fare` | –                      | –                       | –                      | `base_passenger_fare`     |
+
+`fare_amount` กับ `base_passenger_fare` **ไม่รวมกัน** เพราะนิยามต่างกัน: อันแรกคือค่ามิเตอร์ตามเวลาและระยะทาง อันหลังคือค่าโดยสารตั้งต้นของแอปก่อนค่าผ่านทาง ทิป ภาษี และค่าธรรมเนียม · ทิปของ yellow/green ไม่รวมทิปเงินสด จึงเทียบกับ hvfhv ตรงๆ ไม่ได้
 
 </details>
 
@@ -197,6 +210,8 @@ aws stepfunctions start-execution --state-machine-arn "$SFN_ARN" --input '{"star
 | `{"months":["2024-05"]}` | โหลดเดือนที่ระบุใหม่ แม้เคยโหลดแล้ว · ถ้าไม่มีไฟล์ต้นทางเลยจะ error |
 | เพิ่ม `"taxi_types":["green"]` | จำกัดประเภท ใช้ได้กับทุกแบบ (ค่าเริ่มต้นคือทั้ง 4 ประเภท) |
 
+โหลดย้อนหลังให้แบ่งรันครั้งละราว 1 ปี เพราะ TLC บล็อก IP ที่ขอไฟล์ถี่เกินไป
+
 4. สร้างตาราง `dq_reports`, `dim_zone` และ view `fact_zone_month` ตาม [`sql/ddl.sql`](sql/ddl.sql) แล้ว export ผลจาก Athena → `samples/` (ต้องทำหลังข้อ 3 เพราะ view อ่านตารางที่ Gold job สร้าง):
 
 ```bash
@@ -242,9 +257,12 @@ infra/teardown.sh
 | `negative_distance`       | reject | yellow, green, hvfhv |
 | `passenger_count_invalid` | flag   | yellow, green        |
 | `pickup_location_null`    | flag   | ทุกประเภท            |
+| `dropoff_missing`         | flag   | ทุกประเภท            |
 | `shared`                  | flag   | fhv, hvfhv           |
 
 **คืนปรับเวลา:** เวลาใน TLC เป็นเวลานิวยอร์กและไม่บอก offset คืนวันอาทิตย์แรกของ พ.ย. นาฬิกาย้อนจาก 02:00 เป็น 01:00 เที่ยวปกติจึงอาจมีเวลาลงก่อนเวลาขึ้นได้ `dropoff_before_pickup` จึงไม่ใช้เมื่อทั้งสองเวลาอยู่ในช่วง 01:00–02:00 ของคืนนั้น (ข้อจำกัด: แถวที่ผิดจริงในชั่วโมงนั้นจะผ่านด้วย)
+
+**เวลาลงปลอมใน fhv ยุคแรก:** ไฟล์ fhv ถึง 2017-05 ใส่ `1989-01-01 00:00:00` แทนเวลาลงที่ไม่มีเกือบทุกแถว Silver แปลงค่านี้เป็น `null` แถวจึงไม่ถูก reject และนับไว้ใน `dropoff_missing` (รายงานที่สร้างก่อนมีกฎนี้จะเป็น `null`)
 
 **Gate:** ประเภทนั้นของเดือนนั้นได้ FAIL เมื่อเข้าข้อใดข้อหนึ่ง
 
@@ -254,7 +272,7 @@ infra/teardown.sh
 
 ตรวจและเขียนแยกทีละประเภท ประเภทที่ FAIL ไม่ลง Silver แต่ประเภทอื่นของเดือนนั้นลง Silver และ Gold ตามปกติ เดือนนั้นยังนับว่าพัง (SNS + execution `Failed`) และรอบถัดไปจะลองเฉพาะประเภทที่ขาด · รายงาน PASS เขียนหลังลง Silver สำเร็จเท่านั้น จึงไม่มีรายงาน PASS ที่ไม่มีข้อมูล
 
-**เพิ่มคอลัมน์:** เพิ่มใน `CANONICAL_COLUMNS` ได้เลย job จะ `ALTER TABLE ... ADD COLUMNS` ให้ตารางเดิมเอง แถวเก่าเป็น `null` จนกว่าจะโหลดเดือนนั้นใหม่
+**เพิ่มคอลัมน์:** เพิ่มใน `CANONICAL_COLUMNS` ได้เลย job จะ `ALTER TABLE ... ADD COLUMNS` ให้ตารางเดิมเอง แถวเก่าเป็น `null` จนกว่าจะโหลดเดือนนั้นใหม่ · **เอาคอลัมน์ออก:** ต้องสั่ง `ALTER TABLE nyc_taxi.trips_clean DROP COLUMN <ชื่อ>` ใน Athena เองก่อนรันรอบถัดไป ไม่อย่างนั้นการเขียนลง Silver จะล้ม
 
 **ผล H1 2024** — [`dq_summary.csv`](samples/dq_summary.csv), [`answer_h4.csv`](samples/answer_h4.csv): ผ่านครบ **24/24** (เดือน × ประเภท) และยอด Gold = Silver ทุกชุด
 
@@ -307,7 +325,7 @@ infra/teardown.sh
 
 | ด้าน          | S1                                          | S2                                                |
 | ------------- | ------------------------------------------- | ------------------------------------------------- |
-| ขอบเขต        | yellow + green                              | 4 ประเภท, รองรับทุกเดือนตั้งแต่ ก.พ. 2019         |
+| ขอบเขต        | yellow + green                              | 4 ประเภท, รองรับทุกเดือนตั้งแต่ ม.ค. 2011         |
 | Ingest        | hardcode, HTTP error แต่ exit 0             | args ทั้งหมด, error → non-zero, manifest จำนวนแถว |
 | Schema        | glob หลายเดือน, บั๊ก `airport_fee` ตัวพิมพ์ | column map ต่อประเภท ไม่สนตัวพิมพ์                |
 | DQ            | กรองทิ้งเงียบๆ                              | reject/flag + รายงาน + gate                       |
@@ -319,7 +337,7 @@ infra/teardown.sh
 ## 10. ข้อจำกัด
 
 - **รันจริงแค่ H1 2024** — backfill ตั้งแต่ 2019 (~90 เดือน) ประเมิน 7–10 ชม. Glue / $30–50 เกินงบ Learner Lab (โค้ดรองรับแล้ว เลือกช่วงเดือนตอน export ด้วย `--from` / `--to`)
-- **ก่อน 2019 เทียบไม่ได้** — ยังไม่มี HVFHV · yellow 2009–2010 ใช้ lat/lon แทน zone ID
+- **ก่อน ก.พ. 2019 เทียบแยก fhv/hvfhv ไม่ได้** — Uber/Lyft รวมอยู่ใน fhv (ดู §1) · yellow 2009–2010 ใช้ lat/lon แทน zone ID จึงไม่รองรับ
 - **1 แถวมีความหมายไม่เท่ากัน** — แท็กซี่ = 1 เที่ยวมิเตอร์, FHV/HVFHV = 1 การจอง
 - **`SR_Flag` ของ Lyft เกินจริง** — `shared_trips` ของ fhv จึงเป็นค่าสูงสุด ไม่ใช่ค่าจริง
 - **fhv ~78% ไม่มีโซนต้นทาง** — นับในยอดแต่ไม่อยู่บนแผนที่ H5

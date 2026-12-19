@@ -11,7 +11,7 @@ CREATE EXTERNAL TABLE IF NOT EXISTS nyc_taxi.dq_reports (
   footer_match boolean,
   missing_columns array<string>,
   rejects struct<out_of_month:bigint, dropoff_before_pickup:bigint, negative_amount:bigint, negative_distance:bigint>,
-  flags struct<passenger_count_invalid:bigint, pickup_location_null:bigint, shared:bigint>,
+  flags struct<passenger_count_invalid:bigint, pickup_location_null:bigint, dropoff_missing:bigint, shared:bigint>,
   written_rows bigint,
   reject_rate double,
   status string,
@@ -25,7 +25,7 @@ TBLPROPERTIES (
   'projection.enabled' = 'true',
   'projection.year_month.type' = 'date',
   'projection.year_month.format' = 'yyyy-MM',
-  'projection.year_month.range' = '2019-02,NOW',
+  'projection.year_month.range' = '2011-01,NOW',
   'projection.year_month.interval' = '1',
   'projection.year_month.interval.unit' = 'MONTHS',
   'projection.taxi_type.type' = 'enum',
@@ -44,7 +44,8 @@ ROW FORMAT SERDE 'org.apache.hadoop.hive.serde2.OpenCSVSerde'
 LOCATION 's3://<BUCKET>/bronze/lookup/'
 TBLPROPERTIES ('skip.header.line.count' = '1');
 
--- Trips per month, type and zone. It was an Iceberg table before: that table must be dropped before this can run.
+-- Trips per month, type and zone. Before 2019-02 Uber and Lyft trips are in fhv: hvfhv starts that month.
+-- It was an Iceberg table before: that table must be dropped before this can run.
 CREATE OR REPLACE VIEW nyc_taxi.fact_zone_month AS
 SELECT year_month, taxi_type, pickup_location_id, SUM(trips) AS trips, SUM(shared_trips) AS shared_trips
 FROM nyc_taxi.fact_trips_hourly

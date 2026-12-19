@@ -12,6 +12,7 @@ from job_utils import parse_args, parse_taxi_types, read_json, write_json
 from lake import build_spark, write_table
 from taxi_types import (
     CANONICAL_COLUMNS,
+    DROPOFF_PLACEHOLDER,
     FLAG_RULES,
     NEGATIVE_AMOUNT_COLUMNS,
     OPTIONAL_COLUMNS,
@@ -29,7 +30,7 @@ from taxi_types import (
 
 
 def to_canonical(raw: DataFrame, taxi_type: str, source_file: str) -> DataFrame:
-    """Select/cast the file's columns into the canonical Silver schema; unmapped columns become null."""
+    """Select/cast to the canonical Silver schema; unmapped columns and placeholder dropoffs become null."""
     print(f"[COLUMNS] {taxi_type} {source_file}: {raw.columns}")
     resolved = resolve_columns(taxi_type, raw.columns)
     columns = [
@@ -43,7 +44,8 @@ def to_canonical(raw: DataFrame, taxi_type: str, source_file: str) -> DataFrame:
         shared_expr(taxi_type, raw.columns).alias("is_shared"),
         F.lit(source_file).alias("source_file"),
         F.current_timestamp().alias("ingested_at"),
-    )
+    ).withColumn("dropoff_datetime", F.when(F.col("dropoff_datetime") != F.lit(DROPOFF_PLACEHOLDER),
+                                            F.col("dropoff_datetime")))
 
 
 def shared_expr(taxi_type: str, file_columns: list[str]) -> Column:
@@ -81,6 +83,7 @@ def flag_conditions(taxi_type: str) -> dict[str, Column]:
     rules = {
         "passenger_count_invalid": F.coalesce(F.col("passenger_count") <= 0, F.lit(True)),
         "pickup_location_null": F.col("pickup_location_id").isNull(),
+        "dropoff_missing": F.col("dropoff_datetime").isNull(),
         "shared": F.col("is_shared"),
     }
     return {name: rules[name] for name in FLAG_RULES if rule_applies(name, taxi_type)}

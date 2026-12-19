@@ -12,6 +12,7 @@ SELECT taxi_type,
        SUM(rejects.negative_distance) AS negative_distance,
        SUM(flags.passenger_count_invalid) AS passenger_count_invalid,
        SUM(flags.pickup_location_null) AS pickup_location_null,
+       SUM(flags.dropoff_missing) AS dropoff_missing,
        SUM(flags.shared) AS shared,
        ROUND(1 - CAST(SUM(written_rows) AS double) / SUM(read_rows), 6) AS reject_rate
 FROM nyc_taxi.dq_reports

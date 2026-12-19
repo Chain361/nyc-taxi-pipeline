@@ -30,7 +30,6 @@ CANONICAL_COLUMNS = {
     "tolls": "double",
     "bcf": "double",
     "sales_tax": "double",
-    "tips": "double",
     "congestion_surcharge": "double",
     "airport_fee": "double",
     "cbd_congestion_fee": "double",
@@ -38,7 +37,7 @@ CANONICAL_COLUMNS = {
 
 _TAXI_FARES = ("fare_amount", "tip_amount", "total_amount", "congestion_surcharge", "cbd_congestion_fee")
 _HVFHV_FARES = ("base_passenger_fare", "tolls", "bcf", "sales_tax", "congestion_surcharge",
-                "airport_fee", "tips", "cbd_congestion_fee")
+                "airport_fee", "cbd_congestion_fee")
 
 
 def _same_name(columns: tuple[str, ...]) -> dict[str, str]:
@@ -55,6 +54,7 @@ COLUMN_MAP: dict[str, dict[str, str]] = {
         "dropoff_location_id": "DOLocationID",
         "passenger_count": "passenger_count",
         "trip_distance": "trip_distance",
+        "tolls": "tolls_amount",
         "airport_fee": "Airport_fee",
         **_same_name(_TAXI_FARES),
     },
@@ -66,6 +66,7 @@ COLUMN_MAP: dict[str, dict[str, str]] = {
         "dropoff_location_id": "DOLocationID",
         "passenger_count": "passenger_count",
         "trip_distance": "trip_distance",
+        "tolls": "tolls_amount",
         **_same_name(_TAXI_FARES),
     },
     "fhv": {
@@ -82,12 +83,16 @@ COLUMN_MAP: dict[str, dict[str, str]] = {
         "pickup_location_id": "PULocationID",
         "dropoff_location_id": "DOLocationID",
         "trip_distance": "trip_miles",
+        "tip_amount": "tips",
         **_same_name(_HVFHV_FARES),
     },
 }
 
 # Mapped columns TLC only added in later years: reported when missing, but not a DQ failure.
 OPTIONAL_COLUMNS = ("congestion_surcharge", "airport_fee", "cbd_congestion_fee")
+
+# What TLC writes when it has no dropoff time: nearly every fhv row up to 2017-05. Becomes null in Silver.
+DROPOFF_PLACEHOLDER = datetime(1989, 1, 1)
 
 # Shared/pooled trip definition: (source column, values meaning "shared"). Types not listed are never shared.
 SHARED_FLAG = {
@@ -103,7 +108,7 @@ NEGATIVE_AMOUNT_COLUMNS = {
 }
 
 REJECT_RULES = ("out_of_month", "dropoff_before_pickup", "negative_amount", "negative_distance")
-FLAG_RULES = ("passenger_count_invalid", "pickup_location_null", "shared")
+FLAG_RULES = ("passenger_count_invalid", "pickup_location_null", "dropoff_missing", "shared")
 
 
 def resolve_columns(taxi_type: str, file_columns: list[str]) -> dict[str, str | None]:
