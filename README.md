@@ -76,24 +76,30 @@ flowchart LR
   B --> S
   S --> SV[(Silver Iceberg<br/>trips_clean)]
   S --> DQ[(dq_reports JSON)]
-  SV --> G --> GF[(Gold<br/>fact_zone_month)]
+  SV --> G --> GF[(Gold Iceberg<br/>fact_trips_hourly)]
+  DQ -. เทียบยอด .-> G
   R --> DZ[(Bronze S3<br/>lookup CSV = dim_zone<br/>GeoJSON)]
-  GF & DZ & DQ --> ATH[Athena sql/] --> SM[samples/*.csv] --> APP[Streamlit]
+  GF --> V[view<br/>fact_zone_month]
+  GF & V & DZ & DQ --> ATH[Athena sql/] --> SM[samples/*.csv] --> APP[Streamlit]
 ```
 
 | Layer  | ตาราง / ที่เก็บ                                                   | ทำอะไร                                                               |
 | ------ | ----------------------------------------------------------------- | -------------------------------------------------------------------- |
 | Bronze | `s3://<bucket>/bronze/taxi_type=/year=/month=/` + `manifest/` | ไฟล์ดิบไม่แก้ + จำนวนแถวจาก parquet footer (ใช้กระทบยอด)             |
 | Silver | `nyc_taxi.trips_clean` (Iceberg, partition `month, taxi_type`)    | รวม 4 ประเภทเป็น schema เดียว + ตรวจ DQ                              |
-| Gold   | `nyc_taxi.fact_zone_month` (Iceberg)                              | จำนวนเที่ยว/เที่ยว shared ต่อ เดือน × ประเภท × โซน                   |
+| Gold   | `nyc_taxi.fact_trips_hourly` (Iceberg, partition `year_month`)    | จำนวนเที่ยว/เที่ยว shared ต่อ ชั่วโมง × ประเภท × โซน                 |
+| Gold   | `nyc_taxi.fact_zone_month` (Athena view)                          | รวมยอดจากตารางรายชั่วโมงเป็น เดือน × ประเภท × โซน                    |
 | อ้างอิง | `nyc_taxi.dim_zone` (external table ชี้ไปที่ `bronze/lookup/`)     | ชื่อโซน/borough จาก CSV ของ TLC โดยตรง                               |
 
 - **ทีละเดือน + idempotent:** ทุก job รับ `--YEAR_MONTH` และเขียนทับเฉพาะ partition เดือนนั้น (`overwritePartitions`) → รันซ้ำผลเท่าเดิม
 - **วางแผนก่อนรัน** ([`plan.py`](src/lib/plan.py)): แต่ละเดือน × ประเภท ดูว่ามี DQ report ที่ PASS แล้วหรือยัง และ TLC มีไฟล์ไหม แล้วส่งต่อเฉพาะที่ขาด · รอบรายเดือน, การเก็บตก และ backfill ใช้ทางเดียวกัน · ไม่มีงานค้าง → จบเป็น `Succeeded` โดยไม่เปิด Glue
-- **เดือนถือว่าเสร็จเมื่อถึง Gold:** Silver วาง `manifest/year_month=/gold_pending.json` ก่อนเขียน และ Gold ลบเมื่อเขียนเสร็จ ถ้าไฟล์นี้ค้างอยู่ รอบถัดไปจะโหลดเดือนนั้นใหม่แม้ DQ report จะ PASS
+- **เดือนถือว่าเสร็จเมื่อถึง Gold:** Silver วาง `manifest/year_month=/gold_pending.json` ก่อนเขียน และ Gold ลบเมื่อเขียนเสร็จและยอดตรงกับ DQ report ถ้าไฟล์นี้ค้างอยู่ รอบถัดไปจะโหลดเดือนนั้นใหม่แม้ DQ report จะ PASS
+- **Gold ตรวจยอดตัวเอง:** ผลรวม `trips` ต่อประเภทต้องเท่ากับ `written_rows` ใน DQ report ที่ PASS ไม่อย่างนั้น job ล้ม · ประเภทที่ report เป็น FAIL หรือไม่มี report จะไม่ถูกเทียบ (report นั้นไม่ได้บอกว่าใน Silver มีอะไรอยู่) แค่บันทึกใน log และรอบถัดไปที่ครอบคลุมเดือนนั้นจะโหลดประเภทนั้นใหม่
 - **ไฟล์อ้างอิงแยกจากข้อมูลเที่ยว** ([`reference_files.py`](src/lib/reference_files.py)): โหลด zone lookup และ GeoJSON ครั้งเดียวต่อรอบ ถ้าล้มจะใช้ไฟล์เดิม ส่ง SNS เตือน แล้วโหลดข้อมูลเที่ยวต่อ
 - **ล้มเหลว:** retry 2 ครั้ง → เดือนที่พังไม่หยุดเดือนอื่น → จบรอบแล้ว SNS แจ้งรายชื่อเดือนที่พังพร้อมสาเหตุ และ execution เป็น `Failed` · รอบถัดไปจะเก็บตกให้เอง
 - **EventBridge รายเดือน** เตรียมไว้ (ปิดอยู่) เก็บทุกไฟล์ที่ขาดใน 12 เดือนล่าสุด
+
+**เวลาเป็นเวลานิวยอร์ก:** `pickup_datetime`, `dropoff_datetime` และ `pickup_hour` คือเวลาตามนาฬิกาในนิวยอร์ก แม้ Athena จะแสดงเป็น `UTC` **ห้ามแปลงเขตเวลาซ้ำ** ใช้ `hour(pickup_hour)` ได้ตรงๆ (ตัวอย่าง: [`q_hour_of_day.sql`](sql/q_hour_of_day.sql)) · คืนปรับเวลาเดือน พ.ย. ชั่วโมง 01:00 เกิดขึ้นสองรอบ แถว 01:00 ของคืนนั้นจึงรวมเวลาจริงสองชั่วโมงไว้ด้วยกัน
 
 <details>
 <summary>โครงสร้าง repo</summary>
@@ -105,12 +111,12 @@ src/lib/        taxi_types.py (column map + กฎ DQ), job_utils.py, lake.py
                 plan.py, reference_files.py (Lambda 2 ตัว ใช้โค้ดในโฟลเดอร์นี้ร่วมกัน)
 src/ingestion/  ingest.py
 src/transform/  bronze_to_silver.py, silver_to_gold.py
-sql/            ddl.sql, q_h1..q_h5.sql, q_dq_summary.sql, q_iceberg_snapshots.sql, ...
+sql/            ddl.sql, q_h1..q_h5.sql, q_hour_of_day.sql, q_dq_summary.sql, q_iceberg_snapshots.sql, ...
 scripts/        export_samples.py (Athena → samples/)
 samples/        ผลที่ export + taxi_zones.geojson
 app/            streamlit_app.py (อ่าน samples/ ไม่ต้องต่อ AWS)
 docs/evidence/  ภาพหน้าจอการรัน
-tests/          test_mapping.py, test_plan.py, test_state_machine.py (Python ล้วน), test_spark_rules.py (local Spark + Iceberg)
+tests/          test_mapping.py, test_plan.py, test_state_machine.py, test_export_samples.py (Python ล้วน), test_spark_rules.py (local Spark + Iceberg)
 .github/        CI: ruff + pytest บน Python 3.9 / 3.10 + Spark 3.3, cfn-lint
 ```
 
@@ -184,11 +190,13 @@ aws stepfunctions start-execution --state-machine-arn "$SFN_ARN" --input '{"star
 | `{"months":["2024-05"]}` | โหลดเดือนที่ระบุใหม่ แม้เคยโหลดแล้ว · ถ้าไม่มีไฟล์ต้นทางเลยจะ error |
 | เพิ่ม `"taxi_types":["green"]` | จำกัดประเภท ใช้ได้กับทุกแบบ (ค่าเริ่มต้นคือทั้ง 4 ประเภท) |
 
-4. สร้างตาราง `dq_reports` และ `dim_zone` ตาม [`sql/ddl.sql`](sql/ddl.sql) แล้ว export ผลจาก Athena → `samples/`:
+4. สร้างตาราง `dq_reports`, `dim_zone` และ view `fact_zone_month` ตาม [`sql/ddl.sql`](sql/ddl.sql) แล้ว export ผลจาก Athena → `samples/` (ต้องทำหลังข้อ 3 เพราะ view อ่านตารางที่ Gold job สร้าง):
 
 ```bash
 python scripts/export_samples.py --bucket "$BUCKET" --athena-results-bucket "$ATHENA_BUCKET"
 ```
+
+เลือกช่วงเดือนอื่นได้ด้วย `--from 2023-11 --to 2024-03` (ค่าเริ่มต้นคือ 2024-01 ถึง 2024-06) ผลจะ**เขียนทับ** `samples/` ซึ่ง README และ dashboard ใช้ตอบเรื่อง H1 2024 · ถ้ารัน `sql/q_*.sql` ใน Athena เอง ให้แทน `<FROM>` และ `<TO>` ด้วยเดือน เช่น `2024-01`
 
 5. ลบ resource:
 
@@ -303,7 +311,7 @@ infra/teardown.sh
 
 ## 10. ข้อจำกัด
 
-- **รันจริงแค่ H1 2024** — backfill ตั้งแต่ 2019 (~90 เดือน) ประเมิน 7–10 ชม. Glue / $30–50 เกินงบ Learner Lab (โค้ดรองรับแล้ว ต้องขยาย `year_month` ใน `sql/q_h*.sql`)
+- **รันจริงแค่ H1 2024** — backfill ตั้งแต่ 2019 (~90 เดือน) ประเมิน 7–10 ชม. Glue / $30–50 เกินงบ Learner Lab (โค้ดรองรับแล้ว เลือกช่วงเดือนตอน export ด้วย `--from` / `--to`)
 - **ก่อน 2019 เทียบไม่ได้** — ยังไม่มี HVFHV · yellow 2009–2010 ใช้ lat/lon แทน zone ID
 - **1 แถวมีความหมายไม่เท่ากัน** — แท็กซี่ = 1 เที่ยวมิเตอร์, FHV/HVFHV = 1 การจอง
 - **`SR_Flag` ของ Lyft เกินจริง** — `shared_trips` ของ fhv จึงเป็นค่าสูงสุด ไม่ใช่ค่าจริง

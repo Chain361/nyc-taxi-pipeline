@@ -20,6 +20,8 @@ def build_spark(app_name: str, bucket: str) -> SparkSession:
         .config(f"spark.sql.catalog.{CATALOG}.warehouse", f"s3://{bucket}/warehouse/")
         .config("spark.sql.parquet.datetimeRebaseModeInRead", "CORRECTED")
         .config("spark.sql.parquet.int96RebaseModeInRead", "CORRECTED")
+        # Timestamps hold New York clock time stored as UTC: any other session zone could shift the hour.
+        .config("spark.sql.session.timeZone", "UTC")
         .getOrCreate()
     )
 
