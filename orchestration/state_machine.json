@@ -17,7 +17,7 @@
     "HasWork": {
       "Type": "Choice",
       "Choices": [{"Variable": "$.months[0]", "IsPresent": true, "Next": "RefreshReferenceFiles"}],
-      "Default": "PipelineSucceeded"
+      "Default": "PublishDashboard"
     },
     "RefreshReferenceFiles": {
       "Type": "Task",
@@ -114,6 +114,29 @@
       },
       "ResultPath": "$.results",
       "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyFailure"}],
+      "Next": "PublishDashboard"
+    },
+    "PublishDashboard": {
+      "Comment": "Runs even when no month was loaded, so a run repairs a publish that failed before.",
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {"FunctionName": "${DashboardFunction}"},
+      "Retry": [{"ErrorEquals": ["States.TaskFailed"], "IntervalSeconds": 30, "MaxAttempts": 2, "BackoffRate": 2}],
+      "ResultPath": null,
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyDashboardFailure"}],
+      "Next": "AnyMonthFailed"
+    },
+    "NotifyDashboardFailure": {
+      "Comment": "The trips are loaded; only the dashboard still shows the previous files.",
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${AlertTopicArn}",
+        "Subject": "NYC taxi pipeline: dashboard not updated",
+        "Message.$": "States.Format('The dashboard still shows the previous data. Any later run, even one with nothing to load, publishes it again. {}', States.JsonToString($.error))"
+      },
+      "ResultPath": null,
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": null, "Next": "AnyMonthFailed"}],
       "Next": "AnyMonthFailed"
     },
     "AnyMonthFailed": {
