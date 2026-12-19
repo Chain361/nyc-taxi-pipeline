@@ -28,17 +28,22 @@ def _table(name: str) -> str:
     return f"{CATALOG}.{DATABASE}.{name}"
 
 
-def _ensure_iceberg_table(spark: SparkSession, df: DataFrame, name: str, partition_sql: str | None) -> None:
-    columns = ", ".join(f"{f.name} {f.dataType.simpleString()}" for f in df.schema.fields)
-    partitioned = f"PARTITIONED BY ({partition_sql})" if partition_sql else ""
+def _ensure_iceberg_table(spark: SparkSession, df: DataFrame, name: str, partition_sql: str) -> None:
+    """Create the table, or add the columns df has and the existing table lacks (null in older rows)."""
+    columns = {f.name: f"{f.name} {f.dataType.simpleString()}" for f in df.schema.fields}
     spark.sql(
-        f"CREATE TABLE IF NOT EXISTS {_table(name)} ({columns}) USING iceberg {partitioned} "
-        "TBLPROPERTIES ('format-version'='2', 'commit.retry.num-retries'='10')"
+        f"CREATE TABLE IF NOT EXISTS {_table(name)} ({', '.join(columns.values())}) USING iceberg "
+        f"PARTITIONED BY ({partition_sql}) TBLPROPERTIES ('format-version'='2', 'commit.retry.num-retries'='10')"
     )
+    existing = spark.table(_table(name)).columns
+    added = [sql for column, sql in columns.items() if column not in existing]
+    if added:
+        # Months running in parallel may both try this; the loser fails and the state machine retries it.
+        spark.sql(f"ALTER TABLE {_table(name)} ADD COLUMNS ({', '.join(added)})")
 
 
-def write_table(spark: SparkSession, df: DataFrame, name: str, partition_sql: str | None = None) -> None:
-    """Idempotently and atomically replace only the partitions present in df (the whole table if unpartitioned)."""
+def write_table(spark: SparkSession, df: DataFrame, name: str, partition_sql: str) -> None:
+    """Idempotently and atomically replace only the partitions present in df."""
     _ensure_iceberg_table(spark, df, name, partition_sql)
     df.writeTo(_table(name)).overwritePartitions()
 

@@ -51,9 +51,12 @@ def main() -> None:
 
     cursor = connect(s3_staging_dir=f"s3://{args.athena_results_bucket}/export/", region_name=args.region,
                      cursor_class=PandasCursor).cursor()
-    # External table: dropping it keeps the S3 reports, and recreating it picks up new columns in ddl.sql.
-    cursor.execute("DROP TABLE IF EXISTS nyc_taxi.dq_reports")
-    cursor.execute(load_sql("ddl.sql", args.bucket))
+    # External tables: dropping them keeps the S3 files, and recreating them picks up changes in ddl.sql.
+    # (A dim_zone from before it became external is an Iceberg copy of the CSV; dropping that loses nothing.)
+    for table in ("dq_reports", "dim_zone"):
+        cursor.execute(f"DROP TABLE IF EXISTS nyc_taxi.{table}")
+    for statement in load_sql("ddl.sql", args.bucket).split(";\n"):
+        cursor.execute(statement)
 
     SAMPLES_DIR.mkdir(exist_ok=True)
     for csv_name, source in EXPORTS.items():
@@ -62,7 +65,7 @@ def main() -> None:
         print(f"{csv_name}: {len(df)} rows")
 
     boto3.client("s3", region_name=args.region).download_file(
-        args.bucket, "gold/geo/taxi_zones.geojson", str(SAMPLES_DIR / "taxi_zones.geojson"))
+        args.bucket, "bronze/geo/taxi_zones.geojson", str(SAMPLES_DIR / "taxi_zones.geojson"))
 
 
 if __name__ == "__main__":

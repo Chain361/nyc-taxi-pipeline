@@ -8,7 +8,7 @@ from functools import reduce
 from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
 
-from job_utils import parse_args, parse_taxi_types, read_json, resolve_year_month, write_json
+from job_utils import parse_args, parse_taxi_types, read_json, write_json
 from lake import build_spark, write_table
 from taxi_types import (
     CANONICAL_COLUMNS,
@@ -19,6 +19,7 @@ from taxi_types import (
     SHARED_FLAG,
     bronze_prefix,
     dq_report_key,
+    gold_pending_key,
     manifest_key,
     missing_columns,
     month_bounds,
@@ -135,23 +136,25 @@ def process_type(spark: SparkSession, bucket: str, taxi_type: str, year_month: s
 def main() -> None:
     args = parse_args(["BUCKET", "YEAR_MONTH", "TAXI_TYPES"],
                       {"MAX_REJECT_RATE": "0.10", "JOB_RUN_ID": "local"})
-    bucket = args["BUCKET"]
-    year_month = resolve_year_month(bucket, args["YEAR_MONTH"])
+    bucket, year_month = args["BUCKET"], args["YEAR_MONTH"]
     spark = build_spark("nyc-taxi-bronze-to-silver", bucket)
-    footer_rows = {f["taxi_type"]: f["num_rows"] for f in read_json(bucket, manifest_key(year_month))["files"]}
 
-    results = [process_type(spark, bucket, t, year_month, footer_rows[t], float(args["MAX_REJECT_RATE"]),
-                            args["JOB_RUN_ID"])
-               for t in parse_taxi_types(args["TAXI_TYPES"])]
-    for _, report in results:
+    failed = []
+    for taxi_type in parse_taxi_types(args["TAXI_TYPES"]):
+        footer_rows = read_json(bucket, manifest_key(year_month, taxi_type))["num_rows"]
+        clean, report = process_type(spark, bucket, taxi_type, year_month, footer_rows,
+                                     float(args["MAX_REJECT_RATE"]), args["JOB_RUN_ID"])
         print(f"[DQ] {json.dumps(report)}")
-        write_json(bucket, dq_report_key(year_month, report["taxi_type"]), report)
-    failed = [r["taxi_type"] for _, r in results if r["status"] == "FAIL"]
+        if report["status"] == "PASS":
+            # The planner skips types with a PASS report, so the report must come after the write, and Gold must be
+            # known to be behind before it: silver_to_gold deletes this marker.
+            write_json(bucket, gold_pending_key(year_month), {"run_id": args["JOB_RUN_ID"]})
+            write_table(spark, clean, "trips_clean", "months(pickup_datetime), taxi_type")
+        else:
+            failed.append(taxi_type)
+        write_json(bucket, dq_report_key(year_month, taxi_type), report)
     if failed:
-        raise RuntimeError(f"DQ FAIL for {year_month}: {failed}; nothing written to Silver")
-
-    silver = reduce(DataFrame.unionByName, [df for df, _ in results])
-    write_table(spark, silver, "trips_clean", "months(pickup_datetime), taxi_type")
+        raise RuntimeError(f"DQ FAIL for {year_month}: {failed} not written to Silver; the other types were")
 
 
 if __name__ == "__main__":

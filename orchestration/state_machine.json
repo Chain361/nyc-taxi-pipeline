@@ -1,15 +1,50 @@
 {
-  "Comment": "NYC TLC lakehouse: per-month Ingest -> Silver -> Gold, then DimZone. ${...} values are CloudFormation DefinitionSubstitutions.",
-  "StartAt": "ProcessMonths",
+  "Comment": "NYC TLC lakehouse: plan what is missing, then Ingest -> Silver -> Gold per month. ${...} values are CloudFormation DefinitionSubstitutions.",
+  "StartAt": "Plan",
   "States": {
+    "Plan": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {"FunctionName": "${PlanFunction}", "Payload.$": "$"},
+      "OutputPath": "$.Payload",
+      "Retry": [
+        {"ErrorEquals": ["ValueError"], "MaxAttempts": 0},
+        {"ErrorEquals": ["States.TaskFailed"], "IntervalSeconds": 60, "MaxAttempts": 2, "BackoffRate": 2}
+      ],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyFailure"}],
+      "Next": "HasWork"
+    },
+    "HasWork": {
+      "Type": "Choice",
+      "Choices": [{"Variable": "$.months[0]", "IsPresent": true, "Next": "RefreshReferenceFiles"}],
+      "Default": "PipelineSucceeded"
+    },
+    "RefreshReferenceFiles": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {"FunctionName": "${ReferenceFunction}"},
+      "Retry": [{"ErrorEquals": ["States.TaskFailed"], "IntervalSeconds": 60, "MaxAttempts": 2, "BackoffRate": 2}],
+      "ResultPath": null,
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyReferenceFailure"}],
+      "Next": "ProcessMonths"
+    },
+    "NotifyReferenceFailure": {
+      "Comment": "Zone names and the map are not needed to load trips: warn and go on with the previous copies.",
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${AlertTopicArn}",
+        "Subject": "NYC taxi pipeline: zone files not refreshed",
+        "Message.$": "States.Format('Trip data is still being loaded. {}', States.JsonToString($.error))"
+      },
+      "ResultPath": null,
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": null, "Next": "ProcessMonths"}],
+      "Next": "ProcessMonths"
+    },
     "ProcessMonths": {
       "Type": "Map",
       "ItemsPath": "$.months",
       "MaxConcurrency": ${MaxConcurrency},
-      "ItemSelector": {
-        "year_month.$": "$$.Map.Item.Value",
-        "taxi_types.$": "States.JsonToString($.taxi_types)"
-      },
       "ItemProcessor": {
         "ProcessorConfig": {"Mode": "INLINE"},
         "StartAt": "Ingest",
@@ -19,23 +54,26 @@
             "Resource": "arn:aws:states:::glue:startJobRun.sync",
             "Parameters": {
               "JobName": "${IngestJob}",
-              "Arguments": {"--YEAR_MONTH.$": "$.year_month", "--TAXI_TYPES.$": "$.taxi_types"}
+              "Arguments": {"--YEAR_MONTH.$": "$.year_month", "--TAXI_TYPES.$": "States.JsonToString($.taxi_types)"}
             },
             "TimeoutSeconds": 3600,
             "Retry": [{"ErrorEquals": ["Glue.ConcurrentRunsExceededException", "Glue.AWSGlueException", "States.TaskFailed"], "IntervalSeconds": 60, "MaxAttempts": 2, "BackoffRate": 2}],
             "ResultPath": null,
+            "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.errors.ingest", "Next": "MonthFailed"}],
             "Next": "Silver"
           },
           "Silver": {
+            "Comment": "Fails when any type fails DQ, after writing the types that passed, so Gold runs either way.",
             "Type": "Task",
             "Resource": "arn:aws:states:::glue:startJobRun.sync",
             "Parameters": {
               "JobName": "${SilverJob}",
-              "Arguments": {"--YEAR_MONTH.$": "$.year_month", "--TAXI_TYPES.$": "$.taxi_types"}
+              "Arguments": {"--YEAR_MONTH.$": "$.year_month", "--TAXI_TYPES.$": "States.JsonToString($.taxi_types)"}
             },
             "TimeoutSeconds": 3600,
             "Retry": [{"ErrorEquals": ["Glue.ConcurrentRunsExceededException", "Glue.AWSGlueException", "States.TaskFailed"], "IntervalSeconds": 60, "MaxAttempts": 2, "BackoffRate": 2}],
             "ResultPath": null,
+            "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.errors.silver", "Next": "Gold"}],
             "Next": "Gold"
           },
           "Gold": {
@@ -48,23 +86,52 @@
             "TimeoutSeconds": 1800,
             "Retry": [{"ErrorEquals": ["Glue.ConcurrentRunsExceededException", "Glue.AWSGlueException", "States.TaskFailed"], "IntervalSeconds": 60, "MaxAttempts": 2, "BackoffRate": 2}],
             "ResultPath": null,
+            "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.errors.gold", "Next": "MonthFailed"}],
+            "Next": "MonthHasErrors"
+          },
+          "MonthHasErrors": {
+            "Type": "Choice",
+            "Choices": [{"Variable": "$.errors", "IsPresent": true, "Next": "MonthFailed"}],
+            "Default": "MonthOk"
+          },
+          "MonthOk": {
+            "Type": "Pass",
+            "Parameters": {"year_month.$": "$.year_month", "status": "OK"},
+            "End": true
+          },
+          "MonthFailed": {
+            "Comment": "Errors are cut so that a long backfill where every month fails stays under the 256 KB state limit.",
+            "Type": "Pass",
+            "QueryLanguage": "JSONata",
+            "Output": {
+              "year_month": "{% $states.input.year_month %}",
+              "status": "FAILED",
+              "errors": "{% $substring($string($states.input.errors), 0, 1000) %}"
+            },
             "End": true
           }
         }
       },
-      "ResultPath": null,
+      "ResultPath": "$.results",
       "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyFailure"}],
-      "Next": "DimZone"
+      "Next": "AnyMonthFailed"
     },
-    "DimZone": {
+    "AnyMonthFailed": {
+      "Type": "Choice",
+      "QueryLanguage": "JSONata",
+      "Choices": [{"Condition": "{% 'FAILED' in $states.input.results.status %}", "Next": "NotifyFailedMonths"}],
+      "Default": "PipelineSucceeded"
+    },
+    "NotifyFailedMonths": {
       "Type": "Task",
-      "Resource": "arn:aws:states:::glue:startJobRun.sync",
-      "Parameters": {"JobName": "${DimZoneJob}"},
-      "TimeoutSeconds": 1800,
-      "Retry": [{"ErrorEquals": ["Glue.ConcurrentRunsExceededException", "Glue.AWSGlueException", "States.TaskFailed"], "IntervalSeconds": 60, "MaxAttempts": 2, "BackoffRate": 2}],
-      "ResultPath": null,
-      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyFailure"}],
-      "Next": "PipelineSucceeded"
+      "QueryLanguage": "JSONata",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Arguments": {
+        "TopicArn": "${AlertTopicArn}",
+        "Subject": "NYC taxi pipeline: some months failed",
+        "Message": "{% 'Any month of this run that is not listed was loaded.\\n\\n' & $join($states.input.results[status = 'FAILED'].(year_month & ': ' & errors), '\\n\\n') %}"
+      },
+      "Next": "PipelineFailed"
     },
     "NotifyFailure": {
       "Type": "Task",
