@@ -1,5 +1,6 @@
--- Iceberg tables trips_clean and fact_zone_month are created by the Glue jobs (CREATE TABLE IF NOT EXISTS).
--- This file registers the files Athena reads directly: the DQ reports and the zone lookup.
+-- Iceberg tables trips_clean and fact_trips_hourly are created by the Glue jobs (CREATE TABLE IF NOT EXISTS).
+-- This file registers the files Athena reads directly (DQ reports, zone lookup) and the monthly view over Gold.
+-- Run it after the first load: the view needs fact_trips_hourly.
 -- <BUCKET> is replaced by scripts/export_samples.py (or by hand in the Athena console, one statement at a time).
 -- After changing a table here, DROP TABLE it first (external tables: the S3 files are kept).
 
@@ -41,4 +42,10 @@ CREATE EXTERNAL TABLE IF NOT EXISTS nyc_taxi.dim_zone (
 )
 ROW FORMAT SERDE 'org.apache.hadoop.hive.serde2.OpenCSVSerde'
 LOCATION 's3://<BUCKET>/bronze/lookup/'
-TBLPROPERTIES ('skip.header.line.count' = '1')
+TBLPROPERTIES ('skip.header.line.count' = '1');
+
+-- Trips per month, type and zone. It was an Iceberg table before: that table must be dropped before this can run.
+CREATE OR REPLACE VIEW nyc_taxi.fact_zone_month AS
+SELECT year_month, taxi_type, pickup_location_id, SUM(trips) AS trips, SUM(shared_trips) AS shared_trips
+FROM nyc_taxi.fact_trips_hourly
+GROUP BY year_month, taxi_type, pickup_location_id

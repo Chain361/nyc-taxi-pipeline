@@ -13,8 +13,9 @@ from pyspark.sql import types as T  # noqa: E402
 
 import bronze_to_silver  # noqa: E402
 import lake  # noqa: E402
+import silver_to_gold  # noqa: E402
 from bronze_to_silver import build_report, count_rules, flag_conditions, reject_conditions, to_canonical  # noqa: E402
-from silver_to_gold import fact_zone_month  # noqa: E402
+from export_samples import load_sql  # noqa: E402
 from taxi_types import COLUMN_MAP, dq_report_key, gold_pending_key, missing_columns  # noqa: E402
 
 pytestmark = pytest.mark.spark
@@ -155,13 +156,73 @@ def test_only_applicable_rules_are_built():
     assert "negative_distance" in reject_conditions("hvfhv", "2024-02")
 
 
-def test_fact_zone_month_counts_trips_and_shared_and_keeps_null_zone(spark):
-    fhv_null_zone = {"taxi_type": "fhv", "pickup_location_id": None}
-    rows = [row(), row(), row(is_shared=True), row(**fhv_null_zone), row(**fhv_null_zone, is_shared=True)]
-    silver = spark.createDataFrame([tuple(r[f.name] for f in SCHEMA) for r in rows], SCHEMA)
-    out = {(r.taxi_type, r.pickup_location_id): (r.year_month, r.trips, r.shared_trips)
-           for r in fact_zone_month(silver, "2024-02").collect()}
-    assert out == {("yellow", 5): ("2024-02", 3, 1), ("fhv", None): ("2024-02", 2, 1)}
+FHV_NULL_ZONE = {"taxi_type": "fhv", "pickup_location_id": None}
+SILVER_ROWS = [row(), row(pickup_datetime=datetime(2024, 2, 10, 10, 59, 59), is_shared=True),
+               row(pickup_datetime=datetime(2024, 2, 10, 11, 0)), row(**FHV_NULL_ZONE),
+               row(**FHV_NULL_ZONE, is_shared=True)]
+
+
+@pytest.fixture
+def run_gold(spark, monkeypatch):
+    """Run the Gold job on SILVER_ROWS with the given DQ reports; return (deleted S3 keys, error)."""
+    def run(reports):
+        def read_json(_bucket, key):
+            for taxi_type, (status, written_rows) in reports.items():
+                if key == dq_report_key("2024-02", taxi_type):
+                    return {"status": status, "written_rows": written_rows}
+            raise silver_to_gold.s3.exceptions.NoSuchKey({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+
+        deleted = []
+        silver = spark.createDataFrame([tuple(r[f.name] for f in SCHEMA) for r in SILVER_ROWS], SCHEMA)
+        monkeypatch.setattr("sys.argv", ["job", "--BUCKET=b", "--YEAR_MONTH=2024-02"])
+        monkeypatch.setattr(silver_to_gold, "build_spark", lambda *_: spark)
+        monkeypatch.setattr(silver_to_gold, "read_silver_month", lambda *_: silver)
+        monkeypatch.setattr(silver_to_gold, "read_json", read_json)
+        monkeypatch.setattr(silver_to_gold.s3, "delete_object", lambda Bucket, Key: deleted.append(Key))
+        try:
+            silver_to_gold.main()
+        except RuntimeError as e:
+            return deleted, str(e)
+        return deleted, None
+    return run
+
+
+def test_gold_is_hourly_and_the_view_sums_it_per_month(spark, run_gold):
+    reports = {"yellow": ("PASS", 3), "fhv": ("PASS", 2)}
+    for _ in range(2):  # a rerun replaces the month
+        assert run_gold(reports) == ([gold_pending_key("2024-02")], None)
+
+    hourly = spark.table("glue.nyc_taxi.fact_trips_hourly")
+    assert hourly.columns == ["year_month", "pickup_hour", "taxi_type", "pickup_location_id", "trips", "shared_trips"]
+    ten, eleven = datetime(2024, 2, 10, 10), datetime(2024, 2, 10, 11)
+    assert {tuple(r) for r in hourly.collect()} == {
+        ("2024-02", ten, "yellow", 5, 2, 1), ("2024-02", eleven, "yellow", 5, 1, 0),
+        ("2024-02", ten, "fhv", None, 2, 1)}
+
+    view = load_sql("ddl.sql", "b", "", "").split("VIEW nyc_taxi.fact_zone_month AS\n")[1]
+    monthly = spark.sql(view.replace("nyc_taxi.", "glue.nyc_taxi."))
+    assert monthly.dtypes == [("year_month", "string"), ("taxi_type", "string"), ("pickup_location_id", "int"),
+                              ("trips", "bigint"), ("shared_trips", "bigint")]
+    assert {tuple(r) for r in monthly.collect()} == {("2024-02", "yellow", 5, 3, 1), ("2024-02", "fhv", None, 2, 1)}
+
+
+@pytest.mark.parametrize("reports", [
+    {"yellow": ("PASS", 3), "fhv": ("FAIL", 99)},  # failed reload: Silver still has the earlier fhv rows
+    {"yellow": ("PASS", 3)},                       # fhv written, but the job died before its report
+], ids=["fail_report", "no_report"])
+def test_type_without_a_pass_report_does_not_block_the_month(run_gold, reports, capsys):
+    assert run_gold(reports) == ([gold_pending_key("2024-02")], None)
+    assert "2024-02 fhv: 2 trips not checked" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("reports, wrong", [
+    ({"yellow": ("PASS", 4), "fhv": ("FAIL", 2)}, "yellow"),
+    ({"yellow": ("PASS", 3), "green": ("PASS", 1)}, "green"),  # passed, but no rows in Gold at all
+], ids=["count_differs", "type_absent"])
+def test_gold_mismatch_fails_and_keeps_the_month_pending(run_gold, reports, wrong):
+    deleted, error = run_gold(reports)
+    assert deleted == []
+    assert wrong in error and "fhv" not in error
 
 
 def test_column_added_later_is_added_to_the_existing_table(spark):
