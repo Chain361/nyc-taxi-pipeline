@@ -99,7 +99,8 @@ def show_charts(taxi_only: bool, exclude_shared: bool) -> None:
     st.header("Trend by type (H1, H2)")
     st.plotly_chart(px.line(monthly_trend(df), markers=True, labels={"value": "trips"},
                             color_discrete_map=TYPE_COLORS), width="stretch")
-    st.caption("Only loaded months have a point.")
+    st.caption("Only loaded months have a point. Uber and Lyft trips are in fhv until January 2019 and in hvfhv from "
+               "February 2019, so fhv drops and hvfhv starts there.")
 
     months = sorted(df["year_month"].unique())
     month = st.select_slider("Month", options=months, value=months[-1]) if len(months) > 1 else months[0]

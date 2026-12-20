@@ -22,6 +22,14 @@ def test_yellow_airport_fee_matches_either_case():
         assert resolved["airport_fee"] == name
 
 
+def test_tips_and_tolls_share_one_column_across_types():
+    for taxi_type in ("yellow", "green"):
+        resolved = resolve_columns(taxi_type, ["tip_amount", "tolls_amount"])
+        assert (resolved["tip_amount"], resolved["tolls"]) == ("tip_amount", "tolls_amount")
+    resolved = resolve_columns("hvfhv", ["tips", "tolls"])
+    assert (resolved["tip_amount"], resolved["tolls"]) == ("tips", "tolls")
+
+
 def test_fhv_mixed_case_columns_resolve():
     file_columns = ["dispatching_base_num", "pickup_datetime", "dropOff_datetime", "PUlocationID", "DOlocationID",
                     "SR_Flag"]
