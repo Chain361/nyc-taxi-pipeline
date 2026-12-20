@@ -14,7 +14,7 @@ from taxi_types import (
     CANONICAL_COLUMNS,
     DROPOFF_PLACEHOLDER,
     FLAG_RULES,
-    NEGATIVE_AMOUNT_COLUMNS,
+    NEGATIVE_AMOUNT_COLUMN,
     OPTIONAL_COLUMNS,
     REJECT_RULES,
     SHARED_FLAG,
@@ -72,8 +72,7 @@ def reject_conditions(taxi_type: str, year_month: str) -> dict[str, Column]:
     rules = {  # lambdas: only applicable rules are built (fhv has no amount columns)
         "out_of_month": lambda: F.coalesce(~((pickup >= F.lit(start)) & (pickup < F.lit(end))), F.lit(True)),
         "dropoff_before_pickup": lambda: F.coalesce(ends_before_start, F.lit(False)),
-        "negative_amount": lambda: F.coalesce(
-            reduce(Column.__or__, [F.col(c) < 0 for c in NEGATIVE_AMOUNT_COLUMNS[taxi_type]]), F.lit(False)),
+        "negative_amount": lambda: F.coalesce(F.col(NEGATIVE_AMOUNT_COLUMN[taxi_type]) < 0, F.lit(False)),
         "negative_distance": lambda: F.coalesce(F.col("trip_distance") < 0, F.lit(False)),
     }
     return {name: rules[name]() for name in REJECT_RULES if rule_applies(name, taxi_type)}

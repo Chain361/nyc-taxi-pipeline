@@ -80,7 +80,7 @@ def test_reject_rules_per_case(spark):
         "zero_duration": (row(dropoff_datetime=FEB), {"dropoff_before_pickup"}),
         "dropoff_first": (row(dropoff_datetime=datetime(2024, 2, 10, 9, 0)), {"dropoff_before_pickup"}),
         "null_dropoff": (row(dropoff_datetime=None), set()),
-        "negative_fare": (row(fare_amount=-1.0), {"negative_amount"}),
+        "flex_fare_negative_fare_positive_total": (row(fare_amount=-1.0, total_amount=3.0), set()),
         "negative_total": (row(total_amount=-0.5), {"negative_amount"}),
         "null_amounts": (row(fare_amount=None, total_amount=None), set()),
         "negative_distance": (row(trip_distance=-0.1), {"negative_distance"}),

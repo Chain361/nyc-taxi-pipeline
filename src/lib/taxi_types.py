@@ -100,12 +100,9 @@ SHARED_FLAG = {
     "fhv": ("SR_Flag", ("1", "1.0")),
 }
 
-# Amount columns checked by the negative_amount rule; types not listed have no fare (rule not applicable).
-NEGATIVE_AMOUNT_COLUMNS = {
-    "yellow": ("fare_amount", "total_amount"),
-    "green": ("fare_amount", "total_amount"),
-    "hvfhv": ("base_passenger_fare",),
-}
+# Amount column checked by the negative_amount rule; types not listed have no fare (rule not applicable).
+# Not fare_amount: real Flex Fare trips (payment_type 0) can have a negative fare with a positive total.
+NEGATIVE_AMOUNT_COLUMN = {"yellow": "total_amount", "green": "total_amount", "hvfhv": "base_passenger_fare"}
 
 REJECT_RULES = ("out_of_month", "dropoff_before_pickup", "negative_amount", "negative_distance")
 FLAG_RULES = ("passenger_count_invalid", "pickup_location_null", "dropoff_missing", "shared")
@@ -131,7 +128,7 @@ def missing_columns(taxi_type: str, file_columns: list[str]) -> list[str]:
 def rule_applies(rule: str, taxi_type: str) -> bool:
     """Whether a DQ rule is meaningful for a type; non-applicable rules are reported as null."""
     applicability = {
-        "negative_amount": taxi_type in NEGATIVE_AMOUNT_COLUMNS,
+        "negative_amount": taxi_type in NEGATIVE_AMOUNT_COLUMN,
         "negative_distance": "trip_distance" in COLUMN_MAP[taxi_type],
         "passenger_count_invalid": "passenger_count" in COLUMN_MAP[taxi_type],
     }
