@@ -1,8 +1,8 @@
 -- Iceberg tables trips_clean and fact_trips_hourly are created by the Glue jobs (CREATE TABLE IF NOT EXISTS).
 -- This file registers the files Athena reads directly (DQ reports, zone lookup) and the monthly view over Gold.
--- Run it after the first load: the view needs fact_trips_hourly.
--- <BUCKET> is replaced by scripts/export_samples.py (or by hand in the Athena console, one statement at a time).
--- After changing a table here, DROP TABLE it first (external tables: the S3 files are kept).
+-- dashboard_files.py runs it at the end of every pipeline run: it drops and recreates the two external tables
+-- (the S3 files are kept), so a change here takes effect on the next run. <BUCKET> is the data bucket.
+-- The view needs fact_trips_hourly, so it fails until Gold has loaded a first month.
 
 -- DQ reports: JSON written by bronze_to_silver. Partition projection: no MSCK REPAIR needed.
 CREATE EXTERNAL TABLE IF NOT EXISTS nyc_taxi.dq_reports (
@@ -45,7 +45,6 @@ LOCATION 's3://<BUCKET>/bronze/lookup/'
 TBLPROPERTIES ('skip.header.line.count' = '1');
 
 -- Trips per month, type and zone. Before 2019-02 Uber and Lyft trips are in fhv: hvfhv starts that month.
--- It was an Iceberg table before: that table must be dropped before this can run.
 CREATE OR REPLACE VIEW nyc_taxi.fact_zone_month AS
 SELECT year_month, taxi_type, pickup_location_id, SUM(trips) AS trips, SUM(shared_trips) AS shared_trips
 FROM nyc_taxi.fact_trips_hourly

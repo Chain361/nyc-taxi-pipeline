@@ -13,11 +13,11 @@
 | เกณฑ์ (คะแนน)                         | ดูที่                                                                      |
 | ------------------------------------- | -------------------------------------------------------------------------- |
 | เตรียม จัดการ จัดเก็บข้อมูล (20)      | [§1 ข้อมูล](#1-ข้อมูลที่ใช้), [§2 Pipeline](#2-pipeline)                   |
-| เชื่อมหลายแหล่ง + curated output (20) | [§2 Pipeline](#2-pipeline), [§6 ตัวอย่างข้อมูล](#6-ตัวอย่างข้อมูลพร้อมใช้) |
+| เชื่อมหลายแหล่ง + curated output (20) | [§2 Pipeline](#2-pipeline), [§6 Query พร้อมใช้](#6-query-พร้อมใช้) |
 | รันซ้ำ / อัปเดตข้อมูลใหม่ได้ (15)     | [§4 หลักฐานการรัน](#4-หลักฐานการรัน)                                       |
 | Data quality + หลักฐานการทำงาน (15)   | [§4](#4-หลักฐานการรัน), [§5 DQ](#5-ผลตรวจคุณภาพข้อมูล)                     |
 | บูรณาการ/ประมวลผลเป็นตัวชี้วัด (15)   | [§7 ผลวิเคราะห์](#7-ผลวิเคราะห์-h1h5)                                      |
-| นำเสนอเข้าใจง่าย ตรวจย้อนกลับได้ (15) | [§7](#7-ผลวิเคราะห์-h1h5) (ทุกตัวเลขลิงก์ไป CSV + SQL), Dashboard          |
+| นำเสนอเข้าใจง่าย ตรวจย้อนกลับได้ (15) | [§7](#7-ผลวิเคราะห์-h1h5) (ทุกตัวเลขลิงก์ไป SQL ที่รันซ้ำได้), Dashboard          |
 
 ---
 
@@ -96,8 +96,7 @@ flowchart LR
   R --> DZ[(Bronze S3<br/>lookup CSV = dim_zone<br/>GeoJSON)]
   GF --> V[view<br/>fact_zone_month]
   GF -- ยอดสรุป --> PUB --> DB[(S3 สาธารณะ<br/>เฉพาะไฟล์สรุป)] --> APP[Streamlit]
-  GF & V & DZ & DQ --> ATH[Athena sql/] --> SM[samples/*.csv<br/>หลักฐาน H1 2024]
-  SM -. ใช้แทนเมื่อ S3 ล่ม .-> APP
+  GF & V & DZ & DQ --> ATH[Athena sql/q_*.sql<br/>+ monitoring]
 ```
 
 | Layer  | ตาราง / ที่เก็บ                                                   | ทำอะไร                                                               |
@@ -114,6 +113,7 @@ flowchart LR
 - **Gold ตรวจยอดตัวเอง:** ผลรวม `trips` ต่อประเภทต้องเท่ากับ `written_rows` ใน DQ report ที่ PASS ไม่อย่างนั้น job ล้ม · ประเภทที่ report เป็น FAIL หรือไม่มี report จะไม่ถูกเทียบ (report นั้นไม่ได้บอกว่าใน Silver มีอะไรอยู่) แค่บันทึกใน log และรอบถัดไปที่ครอบคลุมเดือนนั้นจะโหลดประเภทนั้นใหม่
 - **ไฟล์อ้างอิงแยกจากข้อมูลเที่ยว** ([`reference_files.py`](src/lib/reference_files.py)): โหลด zone lookup และ GeoJSON ครั้งเดียวต่อรอบ ถ้าล้มจะใช้ไฟล์เดิม ส่ง SNS เตือน แล้วโหลดข้อมูลเที่ยวต่อ
 - **ล้มเหลว:** retry 2 ครั้ง → เดือนที่พังไม่หยุดเดือนอื่น → จบรอบแล้ว SNS แจ้งรายชื่อเดือนที่พังพร้อมสาเหตุ และ execution เป็น `Failed` · รอบถัดไปจะเก็บตกให้เอง
+- **ตาราง Athena สร้างเองทุกรอบ:** ขั้นสุดท้ายรัน [`ddl.sql`](src/lib/ddl.sql) สร้าง `dq_reports`, `dim_zone` และ view `fact_zone_month` ใหม่ (external table อ่านไฟล์ใน S3 ข้อมูลไม่หาย) แก้ `ddl.sql` แล้วมีผลรอบถัดไป · view ต้องมี `fact_trips_hourly` จึงล้มจนกว่า Gold จะโหลดเดือนแรก
 - **Dashboard อัปเดตเองหลังทุกรอบ** ([`dashboard_files.py`](src/lib/dashboard_files.py)): สรุปยอดจาก Gold เป็นไฟล์เล็กๆ ลง bucket `<bucket>-dashboard` แล้ว Streamlit โหลดใหม่ทุก 3 นาที ข้อมูลใหม่จึงขึ้นหน้าเว็บภายในราว 7 นาทีหลังโหลดเดือนเสร็จ · bucket นี้**เปิดให้ทุกคนอ่านได้** จึงเก็บแค่ยอดรวม ห้ามใส่ข้อมูลรายเที่ยว · ทำทุกรอบแม้ไม่มีเดือนใหม่ ถ้าล้มจะส่ง SNS เตือน ข้อมูลเที่ยวไม่กระทบ และรอบถัดไปจะซ่อมให้เอง
 - **EventBridge รายเดือน** เตรียมไว้ (ปิดอยู่) เก็บทุกไฟล์ที่ขาดใน 12 เดือนล่าสุด
 
@@ -129,12 +129,12 @@ src/lib/        taxi_types.py (column map + กฎ DQ), job_utils.py, lake.py
                 plan.py, reference_files.py, dashboard_files.py (Lambda 3 ตัว ใช้โค้ดในโฟลเดอร์นี้ร่วมกัน)
 src/ingestion/  ingest.py
 src/transform/  bronze_to_silver.py, silver_to_gold.py
-sql/            ddl.sql, q_h1..q_h5.sql, q_hour_of_day.sql, q_dq_summary.sql, q_iceberg_snapshots.sql, ...
-scripts/        export_samples.py (Athena → samples/)
-samples/        ผลที่ export + taxi_zones.geojson
-app/            streamlit_app.py (อ่านไฟล์สรุปสาธารณะบน S3 ไม่ต้องมี credential, สำรองด้วย samples/)
+src/lib/ddl.sql ตาราง Athena (dq_reports, dim_zone, view fact_zone_month) ที่ Lambda dashboard รันทุกรอบ
+sql/            q_h1..q_h5.sql, q_hour_of_day.sql, q_dq_summary.sql, q_iceberg_snapshots.sql (รันใน Athena)
+samples/        taxi_zones.geojson (รูปโซนสำหรับแผนที่ ไม่เปลี่ยน)
+app/            streamlit_app.py (อ่านไฟล์สรุปสาธารณะบน S3 ไม่ต้องมี credential)
 docs/evidence/  ภาพหน้าจอการรัน
-tests/          test_mapping.py, test_plan.py, test_state_machine.py, test_export_samples.py, test_dashboard_files.py (Python ล้วน), test_app.py (ต้องมี Streamlit), test_spark_rules.py (local Spark + Iceberg)
+tests/          test_mapping.py, test_plan.py, test_state_machine.py, test_dashboard_files.py (Python ล้วน), test_app.py (ต้องมี Streamlit), test_spark_rules.py (local Spark + Iceberg)
 .github/        CI: ruff + pytest บน Python 3.9 / 3.10 + Spark 3.3, test ของ dashboard, cfn-lint
 ```
 
@@ -158,7 +158,7 @@ streamlit run app/streamlit_app.py
 ruff check . && python -m pytest tests
 ```
 
-Dashboard อ่านไฟล์ของ stack ที่ตั้งไว้ใน `DATA_URL` ([`streamlit_app.py`](app/streamlit_app.py)) ถ้าใช้ stack อื่น ให้ตั้ง `DASHBOARD_DATA_URL` เป็นค่า output `DashboardDataUrl` · ถ้าโหลดไม่ได้ หน้าเว็บจะเตือนและแสดงข้อมูล H1 2024 จาก `samples/`
+Dashboard อ่านไฟล์ของ stack ที่ตั้งไว้ใน `DATA_URL` ([`streamlit_app.py`](app/streamlit_app.py)) ถ้าใช้ stack อื่น ให้ตั้ง `DASHBOARD_DATA_URL` เป็นค่า output `DashboardDataUrl` · ถ้าโหลดไม่ได้ หน้าเว็บจะแสดง error แทนกราฟ (ไม่แสดงข้อมูลเก่า) และลองใหม่ทุก 3 นาที
 
 test ของ Spark (`tests/test_spark_rules.py`) จะ skip ถ้าไม่มี pyspark ให้รันใน venv แยกที่ตรงกับ Glue 4.0 (Python 3.10 + Spark 3.3) ต้องมี Java 8/11/17 และตั้ง `JAVA_HOME` ไว้ CI รันชุดเดียวกันนี้ให้ทุก PR (รอบแรกจะโหลด Iceberg jar จาก Maven)
 
@@ -210,13 +210,7 @@ aws stepfunctions start-execution --state-machine-arn "$SFN_ARN" --input '{"star
 
 โหลดย้อนหลังให้แบ่งรันครั้งละราว 1 ปี เพราะ TLC บล็อก IP ที่ขอไฟล์ถี่เกินไป
 
-4. สร้างตาราง `dq_reports`, `dim_zone` และ view `fact_zone_month` ตาม [`sql/ddl.sql`](sql/ddl.sql) แล้ว export ผลจาก Athena → `samples/` (ต้องทำหลังข้อ 3 เพราะ view อ่านตารางที่ Gold job สร้าง):
-
-```bash
-python scripts/export_samples.py --bucket "$BUCKET" --athena-results-bucket "$ATHENA_BUCKET"
-```
-
-เลือกช่วงเดือนอื่นได้ด้วย `--from 2023-11 --to 2024-03` (ค่าเริ่มต้นคือ 2024-01 ถึง 2024-06) ผลจะ**เขียนทับ** `samples/` ซึ่ง README ใช้ตอบเรื่อง H1 2024 และ dashboard ใช้เป็นข้อมูลสำรอง · ถ้ารัน `sql/q_*.sql` ใน Athena เอง ให้แทน `<FROM>` และ `<TO>` ด้วยเดือน เช่น `2024-01`
+4. ตาราง `dq_reports`, `dim_zone` และ view `fact_zone_month` ถูกสร้างตอนจบทุกรอบ (ไม่ต้องทำเอง) · query ผลใน Athena ด้วย `sql/q_*.sql` โดยแทน `<FROM>` และ `<TO>` ด้วยเดือน เช่น `2024-01`
 
 5. ลบ resource:
 
@@ -274,7 +268,7 @@ infra/teardown.sh
 
 **เพิ่มคอลัมน์:** เพิ่มใน `CANONICAL_COLUMNS` ได้เลย job จะ `ALTER TABLE ... ADD COLUMNS` ให้ตารางเดิมเอง แถวเก่าเป็น `null` จนกว่าจะโหลดเดือนนั้นใหม่ · **เอาคอลัมน์ออก:** ต้องสั่ง `ALTER TABLE nyc_taxi.trips_clean DROP COLUMN <ชื่อ>` ใน Athena เองก่อนรันรอบถัดไป ไม่อย่างนั้นการเขียนลง Silver จะล้ม
 
-**ผล H1 2024** — [`dq_summary.csv`](samples/dq_summary.csv), [`answer_h4.csv`](samples/answer_h4.csv): ผ่านครบ **24/24** (เดือน × ประเภท) และยอด Gold = Silver ทุกชุด
+**ผล H1 2024** (รัน 15 พ.ย. 2026, [`q_dq_summary.sql`](sql/q_dq_summary.sql), [`q_h4.sql`](sql/q_h4.sql)): ผ่านครบ **24/24** (เดือน × ประเภท) และยอด Gold = Silver ทุกชุด
 
 | ประเภท | แถวดิบ (footer) |   ลง Silver | reject | ข้อสังเกต                                                |
 | ------ | --------------: | ----------: | -----: | -------------------------------------------------------- |
@@ -283,20 +277,20 @@ infra/teardown.sh
 | fhv    |       8,119,228 |   8,119,228 |  0.00% | `pickup_location_null` ~78% (ยังนับยอด แต่ไม่ขึ้นแผนที่) |
 | hvfhv  |     120,864,668 | 120,853,735 |  0.01% | shared 1.6M เที่ยว                                       |
 
-## 6. ตัวอย่างข้อมูลพร้อมใช้
+## 6. Query พร้อมใช้
 
-ทุกไฟล์ใน [`samples/`](samples/) export จาก Athena ด้วย `scripts/export_samples.py` ใช้เป็นหลักฐานของ H1 2024 และเป็นข้อมูลสำรองของ Dashboard
+ข้อมูลอยู่ใน S3/Athena ที่เดียว ไม่เก็บสำเนาใน repo · รัน `sql/q_*.sql` ใน Athena (แทน `<FROM>`/`<TO>` ด้วยเดือน) · เครื่องมือ monitoring อ่านได้จากตาราง `nyc_taxi.dq_reports` (ผล DQ ต่อเดือน × ประเภท), SNS (แจ้งเตือนเมื่อล้ม) และประวัติ execution ของ Step Functions
 
-| ไฟล์                                                     | คืออะไร                                 | SQL                         |
-| -------------------------------------------------------- | --------------------------------------- | --------------------------- |
-| [`silver_sample_100.csv`](samples/silver_sample_100.csv) | 100 แถวจาก Silver (schema รวม 4 ประเภท) | `sql/q_silver_sample.sql`   |
-| [`fact_zone_month.csv`](samples/fact_zone_month.csv)     | Gold: เดือน × ประเภท × โซน → trips      | —                           |
-| [`dq_summary.csv`](samples/dq_summary.csv)               | สรุป DQ ต่อประเภท                       | `sql/q_dq_summary.sql`      |
-| `answer_h1.csv` … `answer_h5.csv`                        | คำตอบแต่ละสมมติฐาน                      | `sql/q_h1.sql` … `q_h5.sql` |
+| SQL                                                    | ได้อะไร                                   |
+| ------------------------------------------------------ | ----------------------------------------- |
+| [`q_dq_summary.sql`](sql/q_dq_summary.sql)             | สรุป DQ ต่อประเภท                         |
+| [`q_h1.sql`](sql/q_h1.sql) … [`q_h5.sql`](sql/q_h5.sql) | คำตอบแต่ละสมมติฐาน                        |
+| [`q_hour_of_day.sql`](sql/q_hour_of_day.sql)           | เที่ยวต่อชั่วโมงของวัน                    |
+| [`q_iceberg_snapshots.sql`](sql/q_iceberg_snapshots.sql) | snapshot ของ Iceberg (หลักฐานการรันซ้ำ) |
 
 ## 7. ผลวิเคราะห์ (H1–H5)
 
-**คำถามหลัก** — [`answer_h1.csv`](samples/answer_h1.csv)
+**คำถามหลัก** — [`q_h1.sql`](sql/q_h1.sql) (ผลรัน 15 พ.ย. 2026)
 
 | อันดับ | All types |      เที่ยว | สัดส่วน | Taxi only  |     เที่ยว | สัดส่วน |
 | ------ | --------- | ----------: | ------: | ---------- | ---------: | ------: |
@@ -305,13 +299,13 @@ infra/teardown.sh
 | 3      | fhv       |   8,119,228 |   5.44% |            |            |         |
 | 4      | green     |     338,249 |   0.23% |            |            |         |
 
-| #   | สมมติฐาน                         | ผล                                                                                                     | ไฟล์                                          |
+| #   | สมมติฐาน                         | ผล                                                                                                     | SQL                                           |
 | --- | -------------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------- |
-| H1  | มีประเภทหนึ่งนำในยอดรวม          | ✅ hvfhv                                                                                               | [`answer_h1`](samples/answer_h1.csv)          |
-| H2  | ผู้นำเป็นประเภทเดิมทุกเดือน      | ✅ hvfhv นำครบ 6 เดือน (19.4–21.3M/เดือน), taxi-only yellow นำครบ 6 เดือน                              | [`answer_h2`](samples/answer_h2.csv)          |
-| H3  | คำตอบไม่เปลี่ยนเมื่อเปลี่ยนนิยาม | ✅ ทั้ง 4 แบบ (taxi-only/all × รวม/ไม่รวม shared) อันดับเดิม                                           | [`answer_h3`](samples/answer_h3.csv)          |
-| H4  | กฎ DQ ไม่ทำให้คำตอบเพี้ยน        | ✅ reject สูงสุด 1.59% เล็กกว่าช่องห่างระหว่างอันดับมาก                                                | [`answer_h4`](samples/answer_h4.csv)          |
-| H5  | ผู้นำต่างกันตามพื้นที่           | ⚠️ เล็กน้อย — hvfhv นำ 259/263 โซน ยกเว้น Central Park, Unknown (yellow) และ Newark, Outside NYC (fhv) | [`answer_h5`](samples/answer_h5.csv) + แผนที่ |
+| H1  | มีประเภทหนึ่งนำในยอดรวม          | ✅ hvfhv                                                                                               | [`q_h1`](sql/q_h1.sql)          |
+| H2  | ผู้นำเป็นประเภทเดิมทุกเดือน      | ✅ hvfhv นำครบ 6 เดือน (19.4–21.3M/เดือน), taxi-only yellow นำครบ 6 เดือน                              | [`q_h2`](sql/q_h2.sql)          |
+| H3  | คำตอบไม่เปลี่ยนเมื่อเปลี่ยนนิยาม | ✅ ทั้ง 4 แบบ (taxi-only/all × รวม/ไม่รวม shared) อันดับเดิม                                           | [`q_h3`](sql/q_h3.sql)          |
+| H4  | กฎ DQ ไม่ทำให้คำตอบเพี้ยน        | ✅ reject สูงสุด 1.59% เล็กกว่าช่องห่างระหว่างอันดับมาก                                                | [`q_h4`](sql/q_h4.sql)          |
+| H5  | ผู้นำต่างกันตามพื้นที่           | ⚠️ เล็กน้อย — hvfhv นำ 259/263 โซน ยกเว้น Central Park, Unknown (yellow) และ Newark, Outside NYC (fhv) | [`q_h5`](sql/q_h5.sql) + แผนที่ |
 
 ## 8. การตัดสินใจในการออกแบบ
 
@@ -319,7 +313,7 @@ infra/teardown.sh
 2. **ประมวลผลทีละเดือน + กรอง pickup นอกเดือนทิ้ง** — `overwritePartitions` ทำให้รันซ้ำได้ และ session Learner Lab มี 4 ชม. จึงต้องแบ่งรันต่อจากที่ค้างได้ ถ้าไม่กรอง เที่ยวข้ามเดือนในไฟล์ ก.พ. จะไปเขียนทับข้อมูลเดือน ม.ค.
 3. **DQ แบบ reject/flag + รายงาน แทนการกรองทิ้งเงียบๆ** — S1 กรอง `passenger_count > 0` ทำให้ yellow หายไป ~2.2M เที่ยวโดยไม่รู้ตัว ตอนนี้ทุกแถวที่ถูกตัดมีตัวเลขในรายงานและมี gate ให้ job fail
 4. **วัดด้วยจำนวนเที่ยว และ Gold เก็บแค่ `trips`/`shared_trips`** — ค่าโดยสารแต่ละประเภทนิยามไม่เหมือนกัน (fhv ไม่มีเลย) จึงเทียบรายได้ไม่ได้ ตัด KPI ที่ไม่ได้ใช้ตอบคำถามออก
-5. **CloudFormation + Streamlit อ่านไฟล์สรุปสาธารณะ** — deploy/teardown ได้ด้วยคำสั่งเดียว และ dashboard ไม่ต้องเก็บ AWS credential (ของ Learner Lab หมดอายุทุก session) ถ้าไม่มี AWS ก็ยังเปิดดู H1 2024 จาก `samples/` ได้
+5. **CloudFormation + Streamlit อ่านไฟล์สรุปสาธารณะ** — deploy/teardown ได้ด้วยคำสั่งเดียว และ dashboard ไม่ต้องเก็บ AWS credential (ของ Learner Lab หมดอายุทุก session)
 
 ## 9. Submission 1 → 2
 
@@ -336,7 +330,7 @@ infra/teardown.sh
 
 ## 10. ข้อจำกัด
 
-- **รันจริงแค่ H1 2024** — backfill ตั้งแต่ 2019 (~90 เดือน) ประเมิน 7–10 ชม. Glue / $30–50 เกินงบ Learner Lab (โค้ดรองรับแล้ว เลือกช่วงเดือนตอน export ด้วย `--from` / `--to`)
+- **รันจริงแค่ H1 2024** — backfill ตั้งแต่ 2019 (~90 เดือน) ประเมิน 7–10 ชม. Glue / $30–50 เกินงบ Learner Lab (โค้ดรองรับแล้ว)
 - **ก่อน ก.พ. 2019 เทียบแยก fhv/hvfhv ไม่ได้** — Uber/Lyft รวมอยู่ใน fhv (ดู §1) · yellow 2009–2010 ใช้ lat/lon แทน zone ID จึงไม่รองรับ
 - **1 แถวมีความหมายไม่เท่ากัน** — แท็กซี่ = 1 เที่ยวมิเตอร์, FHV/HVFHV = 1 การจอง
 - **`SR_Flag` ของ Lyft เกินจริง** — `shared_trips` ของ fhv จึงเป็นค่าสูงสุด ไม่ใช่ค่าจริง

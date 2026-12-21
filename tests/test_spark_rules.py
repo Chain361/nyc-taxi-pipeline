@@ -3,6 +3,7 @@
 Needs requirements-spark.txt + Java (skipped without pyspark); the first run downloads the Iceberg jar.
 """
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -16,7 +17,6 @@ import bronze_to_silver  # noqa: E402
 import lake  # noqa: E402
 import silver_to_gold  # noqa: E402
 from bronze_to_silver import build_report, count_rules, flag_conditions, reject_conditions, to_canonical  # noqa: E402
-from export_samples import load_sql  # noqa: E402
 from taxi_types import COLUMN_MAP, dq_report_key, gold_pending_key, missing_columns  # noqa: E402
 
 pytestmark = pytest.mark.spark
@@ -214,7 +214,8 @@ def test_gold_is_hourly_and_the_view_sums_it_per_month(spark, run_gold):
         ("2024-02", ten, "yellow", 5, 2, 1), ("2024-02", eleven, "yellow", 5, 1, 0),
         ("2024-02", ten, "fhv", None, 2, 1)}
 
-    view = load_sql("ddl.sql", "b", "", "").split("VIEW nyc_taxi.fact_zone_month AS\n")[1]
+    ddl = (Path(__file__).resolve().parent.parent / "src/lib/ddl.sql").read_text()
+    view = ddl.split("VIEW nyc_taxi.fact_zone_month AS\n")[1].strip().rstrip(";")
     monthly = spark.sql(view.replace("nyc_taxi.", "glue.nyc_taxi."))
     assert monthly.dtypes == [("year_month", "string"), ("taxi_type", "string"), ("pickup_location_id", "int"),
                               ("trips", "bigint"), ("shared_trips", "bigint")]

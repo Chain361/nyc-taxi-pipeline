@@ -1,4 +1,4 @@
-"""Silver -> Gold for one month: fact_trips_hourly. The Athena view fact_zone_month (sql/ddl.sql) sums it."""
+"""Silver -> Gold for one month: fact_trips_hourly. The Athena view fact_zone_month (src/lib/ddl.sql) sums it."""
 from __future__ import annotations
 
 from pyspark.sql import DataFrame

@@ -71,13 +71,17 @@ def test_new_month_is_shown_without_a_code_change(site):
 
 
 @pytest.mark.parametrize("broken", ["nothing_published", "bad_update_time"])
-def test_falls_back_to_the_saved_copy_with_a_warning(site, broken):
+def test_shows_an_error_and_no_charts_when_the_data_cannot_be_read(site, broken):
     if broken == "bad_update_time":
         publish(site, ["2026-10"])
         (site / "updated.json").write_text("<html>")
     app = run_app()
-    assert "saved H1 2024 copy" in app.warning[0].value
-    assert app.select_slider[0].value == "2024-06"
+    assert "cannot be reached" in app.error[0].value
+    assert not app.select_slider
+
+    publish(site, ["2026-10"])  # the next refresh recovers
+    app = run_app()
+    assert not app.error and "yellow 2026-10" in app.caption[0].value
 
 
 def test_trend_has_a_gap_where_months_are_not_loaded_and_h1_map_ignores_other_months(site):

@@ -1,6 +1,7 @@
 """Dashboard over the summary files that the pipeline publishes after every run (src/lib/dashboard_files.py).
 
-Run `streamlit run app/streamlit_app.py`. No AWS credentials: the files are public, and samples/ is the fallback.
+Run `streamlit run app/streamlit_app.py`. No AWS credentials: the files are public.
+samples/ holds only the zone shapes, which do not change.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import streamlit as st
 # Stack output DashboardDataUrl. Set the variable to read another stack's files.
 DATA_URL = os.environ.get("DASHBOARD_DATA_URL", "https://nyc-taxi-lake-748659315043-dashboard.s3.us-east-1.amazonaws.com")
 REFRESH_SECONDS = 180  # cache age + rerun of an open page: new files show within about twice this
-SAMPLES = Path(__file__).resolve().parent.parent / "samples"
+ZONES_FILE = Path(__file__).resolve().parent.parent / "samples/taxi_zones.geojson"
 TAXI_ONLY = ["yellow", "green"]
 TYPE_COLORS = {"yellow": "#f2c200", "green": "#2e9e44", "fhv": "#7f7f7f", "hvfhv": "#3b6fd6"}
 ZONE_ID_PROPERTY = "locationid"  # string property in NYC Open Data dataset 8meu-9t5y
@@ -28,19 +29,15 @@ def fetch(name: str):
 
 
 @st.cache_data(ttl=REFRESH_SECONDS, show_spinner="Loading the latest data")
-def load_data() -> tuple[pd.DataFrame, pd.DataFrame | None, str | None]:
-    """Trips per month and zone, trips per month and hour, publish time. The last two are None for samples/."""
-    try:
-        with fetch("zone_month.csv") as zones, fetch("hour_of_day.csv") as hours, fetch("updated.json") as updated:
-            return pd.read_csv(zones), pd.read_csv(hours), json.load(updated)["updated_at"]
-    except (OSError, ValueError, KeyError) as e:  # unreachable, or not the files we expect
-        print(f"[DASHBOARD] {DATA_URL} not usable, showing samples/: {e!r}")
-        return pd.read_csv(SAMPLES / "fact_zone_month.csv"), None, None
+def load_data() -> tuple[pd.DataFrame, pd.DataFrame, str]:
+    """Trips per month and zone, trips per month and hour, publish time. A failure is not cached: retried next run."""
+    with fetch("zone_month.csv") as zones, fetch("hour_of_day.csv") as hours, fetch("updated.json") as updated:
+        return pd.read_csv(zones), pd.read_csv(hours), json.load(updated)["updated_at"]
 
 
 @st.cache_data
 def load_zones() -> dict:
-    return json.loads((SAMPLES / "taxi_zones.geojson").read_text())
+    return json.loads(ZONES_FILE.read_text())
 
 
 def apply_definition(fact: pd.DataFrame, taxi_only: bool, exclude_shared: bool) -> pd.DataFrame:
@@ -71,10 +68,7 @@ def by_zone(df: pd.DataFrame) -> pd.DataFrame:
     return zoned.assign(zone_id=zoned["pickup_location_id"].astype(int).astype(str))
 
 
-def show_freshness(fact: pd.DataFrame, updated_at: str | None) -> None:
-    if updated_at is None:
-        st.warning("The latest data cannot be reached. Showing the saved H1 2024 copy.")
-        return
+def show_freshness(fact: pd.DataFrame, updated_at: str) -> None:
     latest = fact.groupby("taxi_type")["year_month"].max().sort_values(ascending=False)
     st.caption(f"Updated {pd.Timestamp(updated_at):%d %b %Y %H:%M} UTC, after the last pipeline run. Latest month: "
                + ", ".join(f"{taxi_type} {month}" for taxi_type, month in latest.items())
@@ -83,7 +77,12 @@ def show_freshness(fact: pd.DataFrame, updated_at: str | None) -> None:
 
 @st.fragment(run_every=REFRESH_SECONDS)  # an open page also picks up new files
 def show_charts(taxi_only: bool, exclude_shared: bool) -> None:
-    fact, hours, updated_at = load_data()
+    try:
+        fact, hours, updated_at = load_data()
+    except (OSError, ValueError, KeyError) as e:  # unreachable, or not the files we expect
+        print(f"[DASHBOARD] {DATA_URL} not usable: {e!r}")
+        st.error("The pipeline's data cannot be reached right now. This page retries every few minutes.")
+        return
     zones = load_zones()
     show_freshness(fact, updated_at)
     df = apply_definition(fact, taxi_only, exclude_shared)
@@ -106,13 +105,10 @@ def show_charts(taxi_only: bool, exclude_shared: bool) -> None:
     month = st.select_slider("Month", options=months, value=months[-1]) if len(months) > 1 else months[0]
 
     st.header(f"Trips by hour of day, {month}")
-    if hours is None:
-        st.info("Not available in the saved copy.")
-    else:
-        hourly = apply_definition(hours[hours["year_month"] == month], taxi_only, exclude_shared)
-        st.plotly_chart(px.line(hourly, x="hour_of_day", y="trips", color="taxi_type", markers=True,
-                                color_discrete_map=TYPE_COLORS), width="stretch")
-        st.caption("Pickup hour, New York time. Total of the month.")
+    hourly = apply_definition(hours[hours["year_month"] == month], taxi_only, exclude_shared)
+    st.plotly_chart(px.line(hourly, x="hour_of_day", y="trips", color="taxi_type", markers=True,
+                            color_discrete_map=TYPE_COLORS), width="stretch")
+    st.caption("Pickup hour, New York time. Total of the month.")
 
     st.header(f"Trips by pickup zone, {month} (H5)")
     monthly = by_zone(df[df["year_month"] == month]).groupby("zone_id", as_index=False)["trips"].sum()
