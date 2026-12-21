@@ -177,14 +177,12 @@ uv venv .venv-spark --python 3.10 && uv pip install --python .venv-spark -r requ
 
 **รัน pipeline เต็ม**
 
-1. ใส่ credentials ของ Learner Lab ใน `~/.aws/credentials` (อย่าตั้งใน env — token เก่าใน env จะถูกใช้ก่อน) แล้วตั้งตัวแปร:
+1. ทุก session ของ Lab: วาง credentials จากหน้า AWS Details ลง `~/.aws/credentials` (ห้ามใส่ใน `.env` หรือ env — token เก่าจะถูกใช้ก่อน) · ครั้งแรกครั้งเดียว: ใส่ `ALERT_EMAIL=<you@example.com>` ใน `.env` (git ignore อยู่แล้ว)
+
+   ค่าอื่นๆ [`infra/env.sh`](infra/env.sh) ตั้งให้เองจาก account: `BUCKET=nyc-taxi-lake-<account>`, `ATHENA_BUCKET=nyc-taxi-athena-<account>`, `LAB_ROLE_ARN` = LabRole ของ account นั้น (ย้าย Lab ไม่ต้องตั้งชื่อใหม่ · จะใช้ค่าอื่นให้ใส่ใน `.env`) · ถ้าจะใช้ `$BUCKET` ใน shell ตัวเอง (เช่นข้อ 4):
 
 ```bash
-export BUCKET=nyc-taxi-lake-<suffix> ATHENA_BUCKET=nyc-taxi-athena-<suffix> ALERT_EMAIL=<you@example.com>
-```
-
-```bash
-export LAB_ROLE_ARN=arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):role/LabRole
+source infra/env.sh
 ```
 
 2. Deploy (stack + upload `src/`) แล้วกดยืนยันอีเมล SNS (อย่า deploy ขณะมี execution รันอยู่):

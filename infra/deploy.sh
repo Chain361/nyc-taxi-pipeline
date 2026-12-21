@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Usage: BUCKET=... ATHENA_BUCKET=... LAB_ROLE_ARN=... ALERT_EMAIL=... infra/deploy.sh
+# Usage: infra/deploy.sh   (settings: infra/env.sh and .env; needs ALERT_EMAIL in .env)
 # Validate first: aws cloudformation validate-template --template-body file://infra/template.yaml
 set -euo pipefail
 cd "$(dirname "$0")/.."
-: "${BUCKET:?}" "${ATHENA_BUCKET:?}" "${LAB_ROLE_ARN:?}" "${ALERT_EMAIL:?}"
+source infra/env.sh
+: "${BUCKET:?}" "${ATHENA_BUCKET:?}" "${LAB_ROLE_ARN:?}" "${ALERT_EMAIL:?set ALERT_EMAIL in .env}"
 STACK="${STACK:-nyc-taxi-pipeline}"
 ARTIFACTS="${BUCKET}-artifacts"   # holds the packaged state machine definition
 

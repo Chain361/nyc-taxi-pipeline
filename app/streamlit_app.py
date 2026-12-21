@@ -14,7 +14,7 @@ import plotly.express as px
 import streamlit as st
 
 # Stack output DashboardDataUrl. Set the variable to read another stack's files.
-DATA_URL = os.environ.get("DASHBOARD_DATA_URL", "https://nyc-taxi-lake-sub2-dashboard.s3.us-east-1.amazonaws.com")
+DATA_URL = os.environ.get("DASHBOARD_DATA_URL", "https://nyc-taxi-lake-748659315043-dashboard.s3.us-east-1.amazonaws.com")
 REFRESH_SECONDS = 180  # cache age + rerun of an open page: new files show within about twice this
 SAMPLES = Path(__file__).resolve().parent.parent / "samples"
 TAXI_ONLY = ["yellow", "green"]
