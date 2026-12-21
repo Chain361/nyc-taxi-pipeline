@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Usage: BUCKET=... ATHENA_BUCKET=... infra/teardown.sh   (deletes ALL data in every bucket)
+# Usage: infra/teardown.sh   (settings: infra/env.sh and .env; deletes ALL data in every bucket)
 set -euo pipefail
+cd "$(dirname "$0")/.."
+source infra/env.sh
 : "${BUCKET:?}" "${ATHENA_BUCKET:?}"
 STACK="${STACK:-nyc-taxi-pipeline}"
 for b in "$BUCKET" "$ATHENA_BUCKET" "${BUCKET}-dashboard" "${BUCKET}-artifacts"; do
