@@ -11,7 +11,7 @@ import urllib3
 
 from job_utils import s3
 
-# nyc_taxi.dim_zone (sql/ddl.sql) reads this CSV by column position.
+# nyc_taxi.dim_zone (src/lib/ddl.sql) reads this CSV by column position.
 LOOKUP_HEADER = ["LocationID", "Borough", "Zone", "service_zone"]
 
 http = urllib3.PoolManager(retries=urllib3.Retry(2, backoff_factor=1), timeout=60)

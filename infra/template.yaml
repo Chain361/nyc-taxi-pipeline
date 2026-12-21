@@ -183,6 +183,7 @@ Resources:
       Timeout: 300
       Environment:
         Variables:
+          BUCKET: !Ref DataBucket
           ATHENA_BUCKET: !Ref AthenaResultsBucket
           DASHBOARD_BUCKET: !Ref DashboardBucket
 

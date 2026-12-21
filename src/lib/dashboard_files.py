@@ -1,4 +1,6 @@
-"""Publish the dashboard's summary files from Gold (Lambda), at the end of every pipeline run.
+"""Register the Athena tables in ddl.sql, then publish the dashboard's summary files from Gold (Lambda).
+
+Runs at the end of every pipeline run, also when there was nothing to load.
 
 They go to a public bucket that app/streamlit_app.py reads without credentials: only trip totals belong here.
 """
@@ -8,13 +10,17 @@ import json
 import os
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import boto3
 
 from job_utils import s3
 
 PREFIX = "dashboard"  # of the query results in the Athena results bucket
-# From the hourly table, not the view fact_zone_month: the view only exists once sql/ddl.sql has been run.
+DDL = Path(__file__).with_name("ddl.sql")
+# External tables in ddl.sql: dropped first so they pick up changes there. The S3 files are kept.
+EXTERNAL_TABLES = ("dq_reports", "dim_zone")
+# From the hourly table, not the view fact_zone_month, so these do not depend on the DDL step.
 QUERY = ("SELECT year_month, {column}, taxi_type, SUM(trips) AS trips, SUM(shared_trips) AS shared_trips "
          "FROM nyc_taxi.fact_trips_hourly GROUP BY 1, 2, 3 ORDER BY 1, 2, 3")
 FILES = {
@@ -36,9 +42,18 @@ def run_query(athena, sql: str, results_bucket: str) -> str:
         time.sleep(1)
 
 
+def ddl_statements(bucket: str) -> list[str]:
+    """DROP for each external table, then every statement of ddl.sql (Athena runs one at a time, no comments)."""
+    code = "\n".join(line for line in DDL.read_text().splitlines() if not line.lstrip().startswith("--"))
+    statements = [s.strip() for s in code.replace("<BUCKET>", bucket).split(";") if s.strip()]
+    return [f"DROP TABLE IF EXISTS nyc_taxi.{table}" for table in EXTERNAL_TABLES] + statements
+
+
 def handler(_event: dict, _context: object) -> None:
     results, public = os.environ["ATHENA_BUCKET"], os.environ["DASHBOARD_BUCKET"]
     athena = boto3.client("athena")
+    for sql in ddl_statements(os.environ["BUCKET"]):
+        run_query(athena, sql, results)
     # Every query first: if one fails, the published files stay as they were.
     keys = {name: run_query(athena, sql, results) for name, sql in FILES.items()}
     for name, key in keys.items():
