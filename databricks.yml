@@ -1,0 +1,91 @@
+# NYC taxi pipeline on Databricks. Deploy and run with the CLI:
+#   databricks bundle deploy --profile <name>
+#   databricks bundle run taxi_pipeline --profile <name> --params months=2024-05
+bundle:
+  name: nyc-taxi
+
+sync:
+  paths: [./src]
+
+variables:
+  catalog:
+    default: workspace  # the catalog a Free Edition workspace starts with
+  schema:
+    description: Schema for the tables and the raw file volume, one per target.
+
+targets:
+  dev:
+    default: true
+    mode: development
+    variables:
+      schema: nyc_taxi_dev
+
+resources:
+  jobs:
+    taxi_pipeline:
+      name: nyc-taxi-pipeline
+      # Two runs must not write the same tables: a second one waits.
+      max_concurrent_runs: 1
+      queue:
+        enabled: true
+      performance_target: STANDARD  # monthly batch, no deadline
+      email_notifications:
+        on_failure: ["${workspace.current_user.userName}"]
+      parameters:  # see src/plan.py
+        - {name: start_month, default: ""}
+        - {name: end_month, default: ""}
+        - {name: months, default: ""}
+        - {name: taxi_types, default: ""}
+        - {name: max_reject_rate, default: "0.10"}
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "5"
+      tasks:
+        - task_key: plan
+          environment_key: default
+          timeout_seconds: 1800
+          max_retries: 2
+          min_retry_interval_millis: 60000
+          spark_python_task:
+            python_file: ./src/plan.py
+            parameters:
+              - "--catalog=${var.catalog}"
+              - "--schema=${var.schema}"
+              - "--start_month={{job.parameters.start_month}}"
+              - "--end_month={{job.parameters.end_month}}"
+              - "--months={{job.parameters.months}}"
+              - "--taxi_types={{job.parameters.taxi_types}}"
+
+        # load_months and zones are the last tasks, so either one failing fails the run and sends the email.
+        - task_key: load_months
+          depends_on: [{task_key: plan}]
+          for_each_task:
+            inputs: "{{tasks.plan.values.months}}"
+            # ponytail: one month at a time (daily quota, no Delta write conflicts); raise it if a backfill is too slow.
+            concurrency: 1
+            task:
+              task_key: load_month
+              environment_key: default
+              timeout_seconds: 3600
+              max_retries: 2
+              min_retry_interval_millis: 60000
+              spark_python_task:
+                python_file: ./src/load_month.py
+                parameters:
+                  - "--catalog=${var.catalog}"
+                  - "--schema=${var.schema}"
+                  - "--year-month={{input.year_month}}"
+                  - "--taxi-types={{input.taxi_types}}"
+                  - "--max-reject-rate={{job.parameters.max_reject_rate}}"
+                  - "--run-id={{job.run_id}}"
+
+        - task_key: zones
+          depends_on: [{task_key: plan}]
+          environment_key: default
+          timeout_seconds: 1800
+          max_retries: 2
+          min_retry_interval_millis: 60000
+          spark_python_task:
+            python_file: ./src/zones.py
+            parameters: ["--catalog=${var.catalog}", "--schema=${var.schema}"]

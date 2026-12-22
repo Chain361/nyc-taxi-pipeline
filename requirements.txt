@@ -1,8 +1,5 @@
-# Local tooling on the dev machine: dashboard, lint, unit tests.
-# Glue jobs do not use this file: they run on the Glue runtime (pyspark, boto3, pyarrow, requests).
-# Glue-compatible test env (Python 3.9/3.10 + Spark 3.3): requirements-spark.txt
-boto3==1.44.3
-requests==2.34.2
+# Local tooling on the dev machine: dashboard, lint, unit tests. The Databricks job does not use this file.
+# Spark tests: requirements-spark.txt
 pyarrow==26.0.1
 pandas==3.1.1
 pytest==9.2.0

@@ -1,26 +1,29 @@
-"""DQ rules, the Silver job, Iceberg writes and the Gold aggregate on a local Spark.
+"""DQ rules, the load of a month and the Gold aggregate on Spark with Delta.
 
-Needs requirements-spark.txt + Java (skipped without pyspark); the first run downloads the Iceberg jar.
+CI runs these on local Spark (requirements-spark.txt + Java 17). On Databricks set TEST_SCHEMA (catalog.schema for the
+test tables, dropped afterwards) and TEST_FILES (a volume path): serverless Spark cannot read local files.
 """
+import os
 from datetime import datetime
-from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 pytest.importorskip("pyspark")
 
 from pyspark.sql import SparkSession  # noqa: E402
 from pyspark.sql import types as T  # noqa: E402
-from pyspark.sql.utils import AnalysisException  # noqa: E402
 
-import bronze_to_silver  # noqa: E402
 import lake  # noqa: E402
-import silver_to_gold  # noqa: E402
+import load_month  # noqa: E402
 from bronze_to_silver import build_report, count_rules, flag_conditions, reject_conditions, to_canonical  # noqa: E402
-from taxi_types import COLUMN_MAP, dq_report_key, gold_pending_key, missing_columns  # noqa: E402
+from silver_to_gold import check_against_reports, fact_trips_hourly  # noqa: E402
+from taxi_types import COLUMN_MAP, missing_columns  # noqa: E402
 
 pytestmark = pytest.mark.spark
 
+TEST_SCHEMA = os.environ.get("TEST_SCHEMA", "spark_catalog.nyc_taxi_unit")
 SCHEMA = T.StructType([
     T.StructField("taxi_type", T.StringType()),
     T.StructField("pickup_datetime", T.TimestampType()),
@@ -38,17 +41,16 @@ FEB_15 = datetime(2024, 2, 10, 10, 15)
 
 @pytest.fixture(scope="session")
 def spark(tmp_path_factory):
-    # Same Iceberg version as Glue 4.0; lake.CATALOG points to a temp folder instead of the Glue Data Catalog.
-    catalog = f"spark.sql.catalog.{lake.CATALOG}"
-    session = (SparkSession.builder.master("local[1]").appName("tests")
-               .config("spark.sql.session.timeZone", "UTC").config("spark.ui.enabled", "false")
-               .config("spark.jars.packages", "org.apache.iceberg:iceberg-spark-runtime-3.3_2.12:1.0.0")
-               .config("spark.sql.extensions",
-                       "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
-               .config(catalog, "org.apache.iceberg.spark.SparkCatalog").config(f"{catalog}.type", "hadoop")
-               .config(f"{catalog}.warehouse", str(tmp_path_factory.mktemp("warehouse"))).getOrCreate())
-    yield session
-    session.stop()
+    if "TEST_SCHEMA" not in os.environ:
+        from delta import configure_spark_with_delta_pip
+
+        configure_spark_with_delta_pip(
+            SparkSession.builder.master("local[2]").appName("tests")
+            .config("spark.ui.enabled", "false").config("spark.sql.shuffle.partitions", "2")
+            .config("spark.sql.warehouse.dir", str(tmp_path_factory.mktemp("warehouse")))
+            .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
+            .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")).getOrCreate()
+    return lake.get_spark()
 
 
 def row(**overrides):
@@ -87,7 +89,7 @@ def test_reject_rules_per_case(spark):
         "null_distance": (row(trip_distance=None), set()),
     }
     results = evaluate(spark, [r for r, _ in cases.values()], reject_conditions("yellow", "2024-02"))
-    for (name, (_, expected)), result in zip(cases.items(), results):
+    for (name, (_, expected)), result in zip(cases.items(), results, strict=True):
         assert hits(result) == expected, name
 
 
@@ -109,7 +111,7 @@ def test_november_clock_change_trips_are_kept(spark):
         "null_dropoff": (row(pickup_datetime=datetime(2023, 11, 5, 1, 50), dropoff_datetime=None), set()),
     }
     results = evaluate(spark, [r for r, _ in cases.values()], reject_conditions("yellow", "2023-11"))
-    for (name, (_, expected)), result in zip(cases.items(), results):
+    for (name, (_, expected)), result in zip(cases.items(), results, strict=True):
         assert hits(result) == expected, name
     # Same clock times on the first Sunday of another month: rejected.
     march = row(pickup_datetime=datetime(2024, 3, 3, 1, 50), dropoff_datetime=datetime(2024, 3, 3, 1, 10))
@@ -161,7 +163,7 @@ def test_flag_rules_per_case(spark):
         "shared": (row(is_shared=True), {"shared"}),
     }
     results = evaluate(spark, [r for r, _ in cases.values()], flag_conditions("yellow"))
-    for (name, (_, expected)), result in zip(cases.items(), results):
+    for (name, (_, expected)), result in zip(cases.items(), results, strict=True):
         assert hits(result) == expected, name
 
 
@@ -171,128 +173,118 @@ def test_only_applicable_rules_are_built():
     assert "negative_distance" in reject_conditions("hvfhv", "2024-02")
 
 
-FHV_NULL_ZONE = {"taxi_type": "fhv", "pickup_location_id": None}
-SILVER_ROWS = [row(), row(pickup_datetime=datetime(2024, 2, 10, 10, 59, 59), is_shared=True),
-               row(pickup_datetime=datetime(2024, 2, 10, 11, 0)), row(**FHV_NULL_ZONE),
-               row(**FHV_NULL_ZONE, is_shared=True)]
-
-
-@pytest.fixture
-def run_gold(spark, monkeypatch):
-    """Run the Gold job on SILVER_ROWS with the given DQ reports; return (deleted S3 keys, error)."""
-    def run(reports):
-        def read_json(_bucket, key):
-            for taxi_type, (status, written_rows) in reports.items():
-                if key == dq_report_key("2024-02", taxi_type):
-                    return {"status": status, "written_rows": written_rows}
-            raise silver_to_gold.s3.exceptions.NoSuchKey({"Error": {"Code": "NoSuchKey"}}, "GetObject")
-
-        deleted = []
-        silver = spark.createDataFrame([tuple(r[f.name] for f in SCHEMA) for r in SILVER_ROWS], SCHEMA)
-        monkeypatch.setattr("sys.argv", ["job", "--BUCKET=b", "--YEAR_MONTH=2024-02"])
-        monkeypatch.setattr(silver_to_gold, "build_spark", lambda *_: spark)
-        monkeypatch.setattr(silver_to_gold, "read_silver_month", lambda *_: silver)
-        monkeypatch.setattr(silver_to_gold, "read_json", read_json)
-        monkeypatch.setattr(silver_to_gold.s3, "delete_object", lambda Bucket, Key: deleted.append(Key))
-        try:
-            silver_to_gold.main()
-        except RuntimeError as e:
-            return deleted, str(e)
-        return deleted, None
-    return run
-
-
-def test_gold_is_hourly_and_the_view_sums_it_per_month(spark, run_gold):
-    reports = {"yellow": ("PASS", 3), "fhv": ("PASS", 2)}
-    for _ in range(2):  # a rerun replaces the month
-        assert run_gold(reports) == ([gold_pending_key("2024-02")], None)
-
-    hourly = spark.table("glue.nyc_taxi.fact_trips_hourly")
-    assert hourly.columns == ["year_month", "pickup_hour", "taxi_type", "pickup_location_id", "trips", "shared_trips"]
+def test_gold_counts_per_hour_type_and_zone(spark):
+    no_zone = {"taxi_type": "fhv", "pickup_location_id": None}
+    rows = [row(), row(pickup_datetime=datetime(2024, 2, 10, 10, 59, 59), is_shared=True),
+            row(pickup_datetime=datetime(2024, 2, 10, 11, 0)), row(**no_zone), row(**no_zone, is_shared=True)]
+    silver = spark.createDataFrame([tuple(r[f.name] for f in SCHEMA) for r in rows], SCHEMA)
     ten, eleven = datetime(2024, 2, 10, 10), datetime(2024, 2, 10, 11)
-    assert {tuple(r) for r in hourly.collect()} == {
+    assert {tuple(r) for r in fact_trips_hourly(silver, "2024-02").collect()} == {
         ("2024-02", ten, "yellow", 5, 2, 1), ("2024-02", eleven, "yellow", 5, 1, 0),
         ("2024-02", ten, "fhv", None, 2, 1)}
 
-    ddl = (Path(__file__).resolve().parent.parent / "src/lib/ddl.sql").read_text()
-    view = ddl.split("VIEW nyc_taxi.fact_zone_month AS\n")[1].strip().rstrip(";")
-    monthly = spark.sql(view.replace("nyc_taxi.", "glue.nyc_taxi."))
-    assert monthly.dtypes == [("year_month", "string"), ("taxi_type", "string"), ("pickup_location_id", "int"),
-                              ("trips", "bigint"), ("shared_trips", "bigint")]
-    assert {tuple(r) for r in monthly.collect()} == {("2024-02", "yellow", 5, 3, 1), ("2024-02", "fhv", None, 2, 1)}
+
+def test_gold_must_equal_the_reports():
+    check_against_reports("2024-02", {"yellow": 3, "fhv": 2}, {"yellow": 3})  # fhv has no usable report: not checked
+    for gold in ({"yellow": 4}, {}):
+        with pytest.raises(RuntimeError, match="yellow"):
+            check_against_reports("2024-02", gold, {"yellow": 3})
 
 
-@pytest.mark.parametrize("reports", [
-    {"yellow": ("PASS", 3), "fhv": ("FAIL", 99)},  # failed reload: Silver still has the earlier fhv rows
-    {"yellow": ("PASS", 3)},                       # fhv written, but the job died before its report
-], ids=["fail_report", "no_report"])
-def test_type_without_a_pass_report_does_not_block_the_month(run_gold, reports, capsys):
-    assert run_gold(reports) == ([gold_pending_key("2024-02")], None)
-    assert "2024-02 fhv: 2 trips not checked" in capsys.readouterr().out
+class Month:
+    """Loads small TLC-like files for 2024-02 into real tables."""
+    def __init__(self, spark, files, monkeypatch):
+        self.spark, self.files, self.trips = spark, files, {}
+        monkeypatch.setattr(load_month, "fetch", self.write_file)
+
+    def write_file(self, _url, path):
+        taxi_type = path.split("taxi_type=")[1].split("/")[0]
+        source = COLUMN_MAP[taxi_type]
+        n = len(self.trips[taxi_type])
+        table = {c: pa.array([1.0] * n) for c in [*source.values(), *(["SR_Flag"] if taxi_type == "fhv" else [])]}
+        table[source["pickup_datetime"]] = pa.array(self.trips[taxi_type], pa.timestamp("us"))
+        table[source["dropoff_datetime"]] = pa.array([datetime(2024, 3, 2)] * n, pa.timestamp("us"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        pq.write_table(pa.table(table), path)
+
+    def load(self, **trips):
+        self.trips = trips
+        load_month.load(self.spark, TEST_SCHEMA, self.files, "2024-02", list(trips), 0.5, "test")
+
+    def rows(self, query):
+        return {tuple(r) for r in self.spark.sql(query.replace("FROM ", f"FROM {TEST_SCHEMA}.")).collect()}
+
+    def gold(self):
+        return self.rows("SELECT taxi_type, trips FROM fact_zone_month WHERE year_month = '2024-02'")
+
+    def reports(self):
+        return self.rows("SELECT taxi_type, status, written_rows, in_gold FROM dq_reports")
 
 
-@pytest.mark.parametrize("reports, wrong", [
-    ({"yellow": ("PASS", 4), "fhv": ("FAIL", 2)}, "yellow"),
-    ({"yellow": ("PASS", 3), "green": ("PASS", 1)}, "green"),  # passed, but no rows in Gold at all
-], ids=["count_differs", "type_absent"])
-def test_gold_mismatch_fails_and_keeps_the_month_pending(run_gold, reports, wrong):
-    deleted, error = run_gold(reports)
-    assert deleted == []
-    assert wrong in error and "fhv" not in error
+@pytest.fixture(scope="session")
+def files(spark, tmp_path_factory):
+    """Folder for the TLC-like files. One schema for the session: a recreated volume is not visible to open()."""
+    spark.sql(f"DROP SCHEMA IF EXISTS {TEST_SCHEMA} CASCADE")
+    spark.sql(f"CREATE SCHEMA {TEST_SCHEMA}")
+    volume = os.environ.get("TEST_FILES")
+    if volume:
+        spark.sql(f"CREATE VOLUME {TEST_SCHEMA}.{volume.rsplit('/', 1)[1]}")
+    yield volume or str(tmp_path_factory.mktemp("files"))
+    spark.sql(f"DROP SCHEMA {TEST_SCHEMA} CASCADE")
 
 
-def test_column_added_later_is_added_to_the_existing_table(spark):
-    def write(select, rows):
-        lake.write_table(spark, spark.createDataFrame(rows, select), "evolve", "year_month")
-
-    write("year_month string, trips int", [("2024-01", 1), ("2024-02", 2)])
-    write("year_month string, fee double, trips int", [("2024-02", 0.5, 3)])
-    rows = spark.table("glue.nyc_taxi.evolve").select("year_month", "trips", "fee").orderBy("year_month").collect()
-    assert [tuple(r) for r in rows] == [("2024-01", 1, None), ("2024-02", 3, 0.5)]
-    # A column that is gone from the code must be dropped from the table by hand: the write fails until then.
-    with pytest.raises(AnalysisException, match="fee"):
-        write("year_month string, trips int", [("2024-02", 4)])
+@pytest.fixture
+def month(spark, files, monkeypatch):
+    for table in lake.TABLES:
+        spark.sql(f"DROP TABLE IF EXISTS {TEST_SCHEMA}.{table}")
+    lake.create_tables(spark, TEST_SCHEMA)
+    return Month(spark, files, monkeypatch)
 
 
-def run_silver(monkeypatch, statuses, failing_write=None):
-    """Run the Silver job with the given DQ status per type; return (S3 writes and table writes in order, error)."""
-    log = []
-
-    def write_table(_spark, taxi_type, _name, _partitions):
-        if taxi_type == failing_write:
-            raise OSError("write failed")
-        log.append(("silver", taxi_type))
-
-    monkeypatch.setattr("sys.argv", ["job", "--BUCKET=b", "--YEAR_MONTH=2024-02", f"--TAXI_TYPES={','.join(statuses)}"])
-    monkeypatch.setattr(bronze_to_silver, "build_spark", lambda *_: None)
-    monkeypatch.setattr(bronze_to_silver, "read_json", lambda *_: {"num_rows": 1})
-    monkeypatch.setattr(bronze_to_silver, "process_type",
-                        lambda _spark, _bucket, taxi_type, *_: (taxi_type, {"status": statuses[taxi_type]}))
-    monkeypatch.setattr(bronze_to_silver, "write_table", write_table)
-    monkeypatch.setattr(bronze_to_silver, "write_json",
-                        lambda _bucket, key, body: log.append((key, body.get("status"))))
-    try:
-        bronze_to_silver.main()
-    except Exception as e:
-        return log, e
-    return log, None
+JAN = datetime(2024, 1, 31)
 
 
-PENDING = (gold_pending_key("2024-02"), None)
+def test_rerun_replaces_the_type_and_leaves_the_others(month):
+    month.load(yellow=[FEB, FEB, JAN], fhv=[FEB])  # the January trip is rejected
+    assert month.gold() == {("yellow", 2), ("fhv", 1)}
+    assert month.reports() == {("yellow", "PASS", 2, True), ("fhv", "PASS", 1, True)}
+    for _ in range(2):
+        month.load(yellow=[FEB, FEB, FEB])
+        assert month.gold() == {("yellow", 3), ("fhv", 1)}
+    assert month.rows("SELECT rejects['out_of_month'], rejects['negative_amount'] FROM dq_reports "
+                      "WHERE taxi_type = 'fhv'") == {(0, None)}  # not applicable is null, not 0
 
 
-def report(taxi_type, status):
-    return dq_report_key("2024-02", taxi_type), status
+def test_type_failing_dq_keeps_its_old_rows_and_does_not_stop_the_others(month):
+    month.load(fhv=[FEB])
+    with pytest.raises(RuntimeError, match="fhv"):
+        month.load(fhv=[JAN, JAN, FEB], yellow=[FEB, FEB])
+    assert month.gold() == {("yellow", 2), ("fhv", 1)}
+    assert month.reports() == {("yellow", "PASS", 2, True), ("fhv", "FAIL", 1, False)}
 
 
-def test_type_failing_dq_does_not_stop_the_others(monkeypatch):
-    log, error = run_silver(monkeypatch, {"yellow": "PASS", "fhv": "FAIL", "hvfhv": "PASS"})
-    assert log == [PENDING, ("silver", "yellow"), report("yellow", "PASS"), report("fhv", "FAIL"),
-                   PENDING, ("silver", "hvfhv"), report("hvfhv", "PASS")]
-    assert "['fhv']" in str(error)
+@pytest.mark.parametrize("dies_at", ["trips_clean", "fact_trips_hourly"])
+def test_run_that_dies_halfway_is_not_marked_as_loaded(month, monkeypatch, dies_at):
+    month.load(yellow=[FEB])
+    replace_rows = load_month.replace_rows
+
+    def dying(df, table, where):
+        if table.endswith(dies_at):
+            raise OSError("killed")
+        replace_rows(df, table, where)
+
+    monkeypatch.setattr(load_month, "replace_rows", dying)
+    with pytest.raises(OSError, match="killed"):
+        month.load(yellow=[FEB, FEB])
+    assert month.reports() == {("yellow", "PASS", 2, False)}  # the planner takes in_gold = false as missing
+    monkeypatch.setattr(load_month, "replace_rows", replace_rows)
+    month.load(yellow=[FEB, FEB])
+    assert month.gold() == {("yellow", 2)} and month.reports() == {("yellow", "PASS", 2, True)}
 
 
-def test_no_pass_report_when_the_silver_write_fails(monkeypatch):
-    log, error = run_silver(monkeypatch, {"yellow": "PASS", "green": "PASS"}, failing_write="green")
-    assert log == [PENDING, ("silver", "yellow"), report("yellow", "PASS"), PENDING]
-    assert str(error) == "write failed"
+def test_column_added_later_is_added_to_the_existing_table(spark, month, monkeypatch):
+    month.load(yellow=[FEB])
+    monkeypatch.setitem(lake.TABLES, "dim_zone", {**lake.TABLES["dim_zone"], "note": "string"})
+    lake.create_tables(spark, TEST_SCHEMA)
+    assert spark.table(f"{TEST_SCHEMA}.dim_zone").columns[-1] == "note"
+    assert month.gold() == {("yellow", 1)}  # existing rows are kept

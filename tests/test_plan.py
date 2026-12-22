@@ -1,4 +1,4 @@
-"""Planner and zone file refresh (no AWS, no Spark, no internet)."""
+"""Planner, zone lookup and download checks (no Spark, no internet)."""
 import threading
 from datetime import date
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -6,99 +6,60 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 import plan
-import reference_files
-from job_utils import s3
-from taxi_types import TAXI_TYPES, dq_report_key, gold_pending_key, tlc_url
+from taxi_types import TAXI_TYPES, tlc_url
 
 OCT = "2026-10"
 ONE_MONTH = {"start_month": OCT, "end_month": OCT}
 
 
 @pytest.fixture
-def lake(monkeypatch):
-    """In-memory S3 objects and TLC files: add to them to set the scene."""
-    class Lake:
-        def __init__(self):
-            self.objects, self.files = {}, {plan.KNOWN_FILE}
+def tlc(monkeypatch):
+    """Publish TLC files with tlc(month, *types); tlc.files is the set of URLs."""
+    def publish(year_month, *taxi_types):
+        publish.files |= {tlc_url(t, year_month) for t in taxi_types}
 
-        def publish(self, year_month, *taxi_types):
-            self.files |= {tlc_url(t, year_month) for t in taxi_types}
-
-        def report(self, year_month, taxi_type, **fields):
-            self.objects[dq_report_key(year_month, taxi_type)] = fields
-
-    fake = Lake()
-
-    def read_json(_bucket, key):
-        if key not in fake.objects:
-            raise s3.exceptions.NoSuchKey({"Error": {"Code": "NoSuchKey"}}, "GetObject")
-        return fake.objects[key]
-
-    monkeypatch.setattr(plan, "read_json", read_json)
-    monkeypatch.setattr(plan, "s3_size", lambda _bucket, key: 1 if key in fake.objects else None)
-    monkeypatch.setattr(plan, "source_exists", lambda url: url in fake.files)
-    return fake
+    publish.files = {plan.KNOWN_FILE}
+    monkeypatch.setattr(plan, "source_exists", lambda url: url in publish.files)
+    return publish
 
 
-def test_new_month_gets_the_published_types_and_the_late_one_next_time(lake):
-    lake.publish(OCT, "yellow", "green", "hvfhv")
-    assert plan.plan("b", ONE_MONTH) == [{"year_month": OCT, "taxi_types": ["yellow", "green", "hvfhv"]}]
-    for taxi_type in ("yellow", "green", "hvfhv"):
-        lake.report(OCT, taxi_type, status="PASS")
-    assert plan.plan("b", ONE_MONTH) == []
-    lake.publish(OCT, "fhv")
-    assert plan.plan("b", ONE_MONTH) == [{"year_month": OCT, "taxi_types": ["fhv"]}]
+def test_new_month_gets_the_published_types_and_the_late_one_next_time(tlc):
+    tlc(OCT, "yellow", "green", "hvfhv")
+    assert plan.plan(ONE_MONTH, set()) == [{"year_month": OCT, "taxi_types": ["yellow", "green", "hvfhv"]}]
+    loaded = {(OCT, t) for t in ("yellow", "green", "hvfhv")}
+    assert plan.plan(ONE_MONTH, loaded) == []
+    tlc(OCT, "fhv")
+    assert plan.plan(ONE_MONTH, loaded) == [{"year_month": OCT, "taxi_types": ["fhv"]}]
 
 
-def test_reports_from_before_new_fields_existed_count_as_loaded(lake):
-    lake.publish("2024-01", *TAXI_TYPES)
-    for taxi_type in TAXI_TYPES:  # fields of a report written before PR #44
-        lake.report("2024-01", taxi_type, source_rows_footer=5, read_rows=5, written_rows=5, status="PASS", run_id="x")
-    assert plan.plan("b", {"start_month": "2024-01", "end_month": "2024-01"}) == []
-
-
-def test_failed_type_is_planned_again(lake):
-    lake.publish(OCT, "yellow", "green")
-    lake.report(OCT, "yellow", status="PASS")
-    lake.report(OCT, "green", status="FAIL")
-    assert plan.plan("b", ONE_MONTH) == [{"year_month": OCT, "taxi_types": ["green"]}]
-
-
-def test_month_whose_gold_did_not_finish_is_planned_again(lake):
-    lake.publish(OCT, "yellow")
-    lake.report(OCT, "yellow", status="PASS")
-    lake.objects[gold_pending_key(OCT)] = {}
-    assert plan.plan("b", ONE_MONTH) == [{"year_month": OCT, "taxi_types": ["yellow"]}]
-
-
-def test_listed_months_are_reloaded_with_the_types_that_exist(lake):
-    lake.publish("2018-05", "yellow", "green", "fhv")
-    lake.report("2018-05", "yellow", status="PASS")
+def test_listed_months_are_reloaded_with_the_types_that_exist(tlc):
+    tlc("2018-05", "yellow", "green", "fhv")
+    loaded = {("2018-05", "yellow")}
     work = [{"year_month": "2018-05", "taxi_types": ["yellow", "green", "fhv"]}]
-    assert plan.plan("b", {"months": ["2018-05", "2018-5"]}) == work  # same month twice: loaded once
-    assert plan.plan("b", {"months": ["2018-05"], "taxi_types": ["fhv"]})[0]["taxi_types"] == ["fhv"]
+    assert plan.plan({"months": ["2018-05", "2018-5"]}, loaded) == work  # same month twice: loaded once
+    assert plan.plan({"months": ["2018-05"], "taxi_types": ["fhv"]}, loaded)[0]["taxi_types"] == ["fhv"]
 
 
-def test_default_range_is_the_last_12_months(lake):
-    lake.publish(plan.default_start(date.today()), "yellow")
-    assert len(plan.plan("b", {})) == 1
+def test_default_range_is_the_last_12_months(tlc):
+    tlc(plan.default_start(date.today()), *TAXI_TYPES)
+    assert len(plan.plan({}, set())) == 1
     assert plan.default_start(date(2026, 12, 18)) == "2025-12"
     assert plan.month_range("2025-11", "2026-02") == ["2025-11", "2025-12", "2026-01", "2026-02"]
 
 
-def test_blocked_by_tlc_is_an_error_not_an_empty_plan(lake):
-    lake.files.clear()
+def test_blocked_by_tlc_is_an_error_not_an_empty_plan(tlc):
+    tlc.files.clear()
     with pytest.raises(OSError, match="refusing"):
-        plan.plan("b", ONE_MONTH)
+        plan.plan(ONE_MONTH, set())
 
 
 @pytest.mark.parametrize("event", [
     {"months": ["latest"]}, {"months": [OCT]}, {"months": [OCT], "start_month": OCT}, {"start": OCT},
     {"start_month": OCT, "end_month": "2026-09"}, {"taxi_types": ["uber"]}, {"taxi_types": []},
 ], ids=str)
-def test_bad_input_is_an_error(lake, event):  # {"months": [OCT]}: nothing is published for it
+def test_bad_input_is_an_error(tlc, event):  # {"months": [OCT]}: nothing is published for it
     with pytest.raises(ValueError):
-        plan.plan("b", event)
+        plan.plan(event, set())
 
 
 @pytest.fixture
@@ -138,22 +99,16 @@ def test_source_exists_follows_redirects_and_does_not_hide_errors(web):
         plan.source_exists(f"{base}/400")
 
 
-def test_bad_geojson_url_keeps_the_old_map_and_still_refreshes_the_lookup(web, monkeypatch):
+def test_fetch_skips_a_same_size_copy_and_replaces_any_other(web, tmp_path):
+    fetch = pytest.importorskip("load_month", exc_type=ImportError).fetch  # needs pyspark
     base, pages = web
-    pages["zones.csv"] = b'"LocationID","Borough","Zone","service_zone"\r\n1,"EWR","Newark Airport","EWR"\r\n'
-    pages["error.html"] = b"<html>maintenance</html>"
-    stored = {}
-    monkeypatch.setattr(s3, "put_object", lambda Bucket, Key, Body: stored.update({Key: Body}))
-    monkeypatch.setenv("BUCKET", "b")
-    monkeypatch.setenv("ZONE_LOOKUP_URL", f"{base}/zones.csv")
-    for bad in ("404", "error.html"):
-        monkeypatch.setenv("ZONES_GEOJSON_URL", f"{base}/{bad}")
-        with pytest.raises(RuntimeError, match="taxi_zones.geojson"):
-            reference_files.handler({}, None)
-    assert stored == {"bronze/lookup/taxi_zone_lookup.csv": pages["zones.csv"]}
-
-    monkeypatch.setenv("ZONE_LOOKUP_URL", f"{base}/error.html")  # must not replace the CSV that dim_zone reads
-    stored.clear()
-    with pytest.raises(RuntimeError, match="taxi_zone_lookup.csv"):
-        reference_files.handler({}, None)
-    assert stored == {}
+    pages["f"] = b"abc"
+    path = tmp_path / "month=05" / "f.parquet"
+    fetch(f"{base}/f", str(path))
+    assert path.read_bytes() == b"abc"
+    path.write_bytes(b"xyz")
+    fetch(f"{base}/f", str(path))  # same size: kept
+    assert path.read_bytes() == b"xyz"
+    path.write_bytes(b"half a file")
+    fetch(f"{base}/f", str(path))
+    assert path.read_bytes() == b"abc"

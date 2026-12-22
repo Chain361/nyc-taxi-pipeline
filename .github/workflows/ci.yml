@@ -2,18 +2,11 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [databricks]
   pull_request:
-    branches: [main]
+    branches: [databricks]
 
 jobs:
-  infra:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      # W3002: local paths (Lambda code, state machine) are uploaded by `aws cloudformation package`.
-      - run: pipx run cfn-lint==1.64.0 infra/template.yaml -i W3002
-
   app:
     runs-on: ubuntu-24.04
     steps:
@@ -27,22 +20,17 @@ jobs:
       - run: pytest -v tests/test_app.py
 
   test:
-    # Matches the Glue runtimes: pythonshell (ingest) = 3.9, Glue 4.0 (Spark 3.3) = 3.10.
-    # ubuntu-24.04, not -latest: setup-python has no Python 3.9 build for Ubuntu 26.04.
+    # Same Python and Spark as Databricks serverless environment version 5.
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.9", "3.10"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "11"
+          java-version: "17"
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements-spark.txt
       - run: pip install -r requirements-spark.txt
