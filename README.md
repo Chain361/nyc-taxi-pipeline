@@ -1,3 +1,6 @@
+> **Branch `databricks`:** เวอร์ชันที่รันบน Databricks กำลังย้ายทีละขั้น (เวอร์ชัน AWS อยู่ที่ branch `main` สอง branch นี้ไม่ merge เข้าหากัน)
+> วิธี deploy และรันอยู่ใน [`databricks.yml`](databricks.yml) · เนื้อหาด้านล่างยังอธิบายเวอร์ชัน AWS จนกว่าจะเขียนใหม่
+
 # NYC TLC Trip-Type Lakehouse — Submission 2
 
 **โจทย์:** ครึ่งปีแรก 2024 (ม.ค.–มิ.ย.) รถประเภทไหนถูกใช้มากที่สุด — `yellow`, `green`, `fhv`, `hvfhv`

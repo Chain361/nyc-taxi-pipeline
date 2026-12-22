@@ -1,7 +1,7 @@
 """Per-type source mappings and DQ rule applicability, expressed as data.
 
-Pure Python (no Spark/AWS) so it can be unit-tested locally and shared by
-the planner, ingest, bronze_to_silver and the tests.
+Pure Python (no Spark) so it can be unit-tested locally and shared by
+the planner, the load job and the tests.
 """
 from __future__ import annotations
 
@@ -153,16 +153,3 @@ def tlc_url(taxi_type: str, year_month: str) -> str:
 def bronze_prefix(taxi_type: str, year_month: str) -> str:
     year, month = year_month.split("-")
     return f"bronze/taxi_type={taxi_type}/year={year}/month={month}/"
-
-
-def manifest_key(year_month: str, taxi_type: str) -> str:
-    return f"manifest/year_month={year_month}/taxi_type={taxi_type}/manifest.json"
-
-
-def gold_pending_key(year_month: str) -> str:
-    """Exists from the first Silver write of a month until Gold has been rebuilt from it."""
-    return f"manifest/year_month={year_month}/gold_pending.json"
-
-
-def dq_report_key(year_month: str, taxi_type: str) -> str:
-    return f"dq_reports/year_month={year_month}/taxi_type={taxi_type}/report.json"

@@ -1,15 +1,12 @@
-"""Bronze -> Silver for one month: per-type canonical cast, month filter, DQ rejects/flags, DQ report."""
+"""Bronze -> Silver for one month and type: canonical cast, month filter, DQ rejects/flags, DQ report."""
 from __future__ import annotations
 
-import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from functools import reduce
 
 from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
 
-from job_utils import parse_args, parse_taxi_types, read_json, write_json
-from lake import build_spark, write_table
 from taxi_types import (
     CANONICAL_COLUMNS,
     DROPOFF_PLACEHOLDER,
@@ -18,10 +15,6 @@ from taxi_types import (
     OPTIONAL_COLUMNS,
     REJECT_RULES,
     SHARED_FLAG,
-    bronze_prefix,
-    dq_report_key,
-    gold_pending_key,
-    manifest_key,
     missing_columns,
     month_bounds,
     resolve_columns,
@@ -118,46 +111,17 @@ def build_report(taxi_type: str, year_month: str, footer_rows: int, counts: dict
         "reject_rate": round(reject_rate, 6),
         "status": "PASS" if passed else "FAIL",
         "run_id": run_id,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC),
     }
 
 
-def process_type(spark: SparkSession, bucket: str, taxi_type: str, year_month: str, footer_rows: int,
+def process_type(spark: SparkSession, path: str, taxi_type: str, year_month: str, footer_rows: int,
                  max_reject_rate: float, run_id: str) -> tuple[DataFrame, dict]:
-    path = f"s3://{bucket}/{bronze_prefix(taxi_type, year_month)}"
     raw = spark.read.parquet(path)
     canonical = to_canonical(raw, taxi_type, path)
     rejects = reject_conditions(taxi_type, year_month)
     report = build_report(taxi_type, year_month, footer_rows,
                           count_rules(canonical, rejects, flag_conditions(taxi_type)),
                           missing_columns(taxi_type, raw.columns), max_reject_rate, run_id)
-    clean = canonical.where(~reduce(Column.__or__, rejects.values()))
+    clean = canonical.where(~reduce(Column.__or__, rejects.values())).withColumn("year_month", F.lit(year_month))
     return clean, report
-
-
-def main() -> None:
-    args = parse_args(["BUCKET", "YEAR_MONTH", "TAXI_TYPES"],
-                      {"MAX_REJECT_RATE": "0.10", "JOB_RUN_ID": "local"})
-    bucket, year_month = args["BUCKET"], args["YEAR_MONTH"]
-    spark = build_spark("nyc-taxi-bronze-to-silver", bucket)
-
-    failed = []
-    for taxi_type in parse_taxi_types(args["TAXI_TYPES"]):
-        footer_rows = read_json(bucket, manifest_key(year_month, taxi_type))["num_rows"]
-        clean, report = process_type(spark, bucket, taxi_type, year_month, footer_rows,
-                                     float(args["MAX_REJECT_RATE"]), args["JOB_RUN_ID"])
-        print(f"[DQ] {json.dumps(report)}")
-        if report["status"] == "PASS":
-            # The planner skips types with a PASS report, so the report must come after the write, and Gold must be
-            # known to be behind before it: silver_to_gold deletes this marker.
-            write_json(bucket, gold_pending_key(year_month), {"run_id": args["JOB_RUN_ID"]})
-            write_table(spark, clean, "trips_clean", "months(pickup_datetime), taxi_type")
-        else:
-            failed.append(taxi_type)
-        write_json(bucket, dq_report_key(year_month, taxi_type), report)
-    if failed:
-        raise RuntimeError(f"DQ FAIL for {year_month}: {failed} not written to Silver; the other types were")
-
-
-if __name__ == "__main__":
-    main()
