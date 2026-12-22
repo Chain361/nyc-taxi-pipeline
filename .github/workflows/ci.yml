@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [databricks]
 
+permissions:
+  contents: read
+
 jobs:
   app:
     runs-on: ubuntu-24.04
@@ -36,3 +39,26 @@ jobs:
       - run: pip install -r requirements-spark.txt
       - run: ruff check .
       - run: pytest -v
+
+  deploy:
+    # Every push to databricks that passes the tests. Pull requests never get here, so they never see the secrets.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/databricks'
+    needs: [app, test]
+    runs-on: ubuntu-24.04
+    environment: prod  # holds the secrets; only the databricks branch may use it
+    concurrency:
+      group: deploy-prod
+      cancel-in-progress: false
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+      BUNDLE_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+    steps:
+      # Pinned to commits because this job holds the secrets.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: databricks/setup-cli@d6159e42bf2213e1392ee66089e8cb402dd61764  # v1.32.0, as in databricks.yml
+      - name: Check that the secrets are set
+        run: ': "${DATABRICKS_HOST:?}" "${DATABRICKS_CLIENT_ID:?}" "${DATABRICKS_CLIENT_SECRET:?}" "${BUNDLE_VAR_alert_email:?}"'
+      - run: databricks bundle validate --strict -t prod
+      - run: databricks bundle deploy -t prod
