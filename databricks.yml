@@ -1,4 +1,5 @@
-# NYC taxi pipeline on Databricks. Deploy, test and run with the CLI:
+# NYC taxi pipeline on Databricks. Prod is deployed only by GitHub Actions (.github/workflows/ci.yml) after a merge into
+# the databricks branch. Dev is deployed, tested and run with the CLI:
 #   databricks bundle deploy --profile <name>
 #   databricks bundle run unit_tests --profile <name>
 #   databricks bundle run taxi_pipeline --profile <name> --params months=2024-05
@@ -18,6 +19,9 @@ variables:
   code_version:
     description: Saved with every load (dq_reports.code_version).
     default: ${bundle.git.commit}
+  alert_email:
+    description: Gets an email when a run fails. GitHub Actions sets it for prod.
+    default: ${workspace.current_user.userName}
 
 targets:
   dev:
@@ -50,6 +54,20 @@ targets:
                 python_file: ./tests/run_on_databricks.py
                 parameters: ["", ".", --ignore=test_load_month.py, --ignore=test_app.py]
 
+  prod:
+    # Leave workspace.root_path out: without it, production mode refuses a deploy by a personal account.
+    mode: production
+    git:
+      branch: databricks
+    variables:
+      schema: nyc_taxi_prod
+    resources:
+      schemas:
+        taxi:
+          grants:  # the service account owns the schema; people read it
+            - principal: account users
+              privileges: [USE_SCHEMA, SELECT, READ_VOLUME]
+
 resources:
   schemas:
     taxi:
@@ -75,7 +93,11 @@ resources:
         enabled: true
       performance_target: STANDARD  # monthly batch, no deadline
       email_notifications:
-        on_failure: ["${workspace.current_user.userName}"]
+        on_failure: ["${var.alert_email}"]
+      schedule:  # loads what is missing from the last 12 months; development mode pauses it
+        quartz_cron_expression: "0 0 6 5 * ?"  # the 5th of each month, 06:00
+        timezone_id: UTC
+        pause_status: PAUSED  # until a backfill has shown what the daily quota allows
       parameters:  # see src/plan.py
         - {name: start_month, default: ""}
         - {name: end_month, default: ""}
