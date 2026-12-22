@@ -100,11 +100,9 @@ def main() -> None:
 
     from databricks.sdk.runtime import dbutils
 
-    from lake import VOLUME, create_tables, get_spark
+    from lake import create_tables, get_spark
 
     spark, schema = get_spark(), f"{args['catalog']}.{args['schema']}"
-    spark.sql(f"CREATE SCHEMA IF NOT EXISTS {schema}")
-    spark.sql(f"CREATE VOLUME IF NOT EXISTS {schema}.{VOLUME}")
     create_tables(spark, schema)
     done = spark.sql(f"SELECT year_month, taxi_type FROM {schema}.dq_reports WHERE status = 'PASS' AND in_gold")
     work = plan(event, {(r["year_month"], r["taxi_type"]) for r in done.collect()})

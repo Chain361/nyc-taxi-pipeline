@@ -1,29 +1,16 @@
-"""DQ rules, the load of a month and the Gold aggregate on Spark with Delta.
-
-CI runs these on local Spark (requirements-spark.txt + Java 17). On Databricks set TEST_SCHEMA (catalog.schema for the
-test tables, dropped afterwards) and TEST_FILES (a volume path): serverless Spark cannot read local files.
-"""
-import os
+"""DQ rules and the Gold aggregate on Spark."""
 from datetime import datetime
 
-import pyarrow as pa
-import pyarrow.parquet as pq
 import pytest
 
 pytest.importorskip("pyspark")
 
-from pyspark.sql import SparkSession  # noqa: E402
 from pyspark.sql import types as T  # noqa: E402
 
-import lake  # noqa: E402
-import load_month  # noqa: E402
 from bronze_to_silver import build_report, count_rules, flag_conditions, reject_conditions, to_canonical  # noqa: E402
 from silver_to_gold import check_against_reports, fact_trips_hourly  # noqa: E402
 from taxi_types import COLUMN_MAP, missing_columns  # noqa: E402
 
-pytestmark = pytest.mark.spark
-
-TEST_SCHEMA = os.environ.get("TEST_SCHEMA", "spark_catalog.nyc_taxi_unit")
 SCHEMA = T.StructType([
     T.StructField("taxi_type", T.StringType()),
     T.StructField("pickup_datetime", T.TimestampType()),
@@ -37,20 +24,6 @@ SCHEMA = T.StructType([
 ])
 FEB = datetime(2024, 2, 10, 10, 0)
 FEB_15 = datetime(2024, 2, 10, 10, 15)
-
-
-@pytest.fixture(scope="session")
-def spark(tmp_path_factory):
-    if "TEST_SCHEMA" not in os.environ:
-        from delta import configure_spark_with_delta_pip
-
-        configure_spark_with_delta_pip(
-            SparkSession.builder.master("local[2]").appName("tests")
-            .config("spark.ui.enabled", "false").config("spark.sql.shuffle.partitions", "2")
-            .config("spark.sql.warehouse.dir", str(tmp_path_factory.mktemp("warehouse")))
-            .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
-            .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")).getOrCreate()
-    return lake.get_spark()
 
 
 def row(**overrides):
@@ -189,102 +162,3 @@ def test_gold_must_equal_the_reports():
     for gold in ({"yellow": 4}, {}):
         with pytest.raises(RuntimeError, match="yellow"):
             check_against_reports("2024-02", gold, {"yellow": 3})
-
-
-class Month:
-    """Loads small TLC-like files for 2024-02 into real tables."""
-    def __init__(self, spark, files, monkeypatch):
-        self.spark, self.files, self.trips = spark, files, {}
-        monkeypatch.setattr(load_month, "fetch", self.write_file)
-
-    def write_file(self, _url, path):
-        taxi_type = path.split("taxi_type=")[1].split("/")[0]
-        source = COLUMN_MAP[taxi_type]
-        n = len(self.trips[taxi_type])
-        table = {c: pa.array([1.0] * n) for c in [*source.values(), *(["SR_Flag"] if taxi_type == "fhv" else [])]}
-        table[source["pickup_datetime"]] = pa.array(self.trips[taxi_type], pa.timestamp("us"))
-        table[source["dropoff_datetime"]] = pa.array([datetime(2024, 3, 2)] * n, pa.timestamp("us"))
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        pq.write_table(pa.table(table), path)
-
-    def load(self, **trips):
-        self.trips = trips
-        load_month.load(self.spark, TEST_SCHEMA, self.files, "2024-02", list(trips), 0.5, "test")
-
-    def rows(self, query):
-        return {tuple(r) for r in self.spark.sql(query.replace("FROM ", f"FROM {TEST_SCHEMA}.")).collect()}
-
-    def gold(self):
-        return self.rows("SELECT taxi_type, trips FROM fact_zone_month WHERE year_month = '2024-02'")
-
-    def reports(self):
-        return self.rows("SELECT taxi_type, status, written_rows, in_gold FROM dq_reports")
-
-
-@pytest.fixture(scope="session")
-def files(spark, tmp_path_factory):
-    """Folder for the TLC-like files. One schema for the session: a recreated volume is not visible to open()."""
-    spark.sql(f"DROP SCHEMA IF EXISTS {TEST_SCHEMA} CASCADE")
-    spark.sql(f"CREATE SCHEMA {TEST_SCHEMA}")
-    volume = os.environ.get("TEST_FILES")
-    if volume:
-        spark.sql(f"CREATE VOLUME {TEST_SCHEMA}.{volume.rsplit('/', 1)[1]}")
-    yield volume or str(tmp_path_factory.mktemp("files"))
-    spark.sql(f"DROP SCHEMA {TEST_SCHEMA} CASCADE")
-
-
-@pytest.fixture
-def month(spark, files, monkeypatch):
-    for table in lake.TABLES:
-        spark.sql(f"DROP TABLE IF EXISTS {TEST_SCHEMA}.{table}")
-    lake.create_tables(spark, TEST_SCHEMA)
-    return Month(spark, files, monkeypatch)
-
-
-JAN = datetime(2024, 1, 31)
-
-
-def test_rerun_replaces_the_type_and_leaves_the_others(month):
-    month.load(yellow=[FEB, FEB, JAN], fhv=[FEB])  # the January trip is rejected
-    assert month.gold() == {("yellow", 2), ("fhv", 1)}
-    assert month.reports() == {("yellow", "PASS", 2, True), ("fhv", "PASS", 1, True)}
-    for _ in range(2):
-        month.load(yellow=[FEB, FEB, FEB])
-        assert month.gold() == {("yellow", 3), ("fhv", 1)}
-    assert month.rows("SELECT rejects['out_of_month'], rejects['negative_amount'] FROM dq_reports "
-                      "WHERE taxi_type = 'fhv'") == {(0, None)}  # not applicable is null, not 0
-
-
-def test_type_failing_dq_keeps_its_old_rows_and_does_not_stop_the_others(month):
-    month.load(fhv=[FEB])
-    with pytest.raises(RuntimeError, match="fhv"):
-        month.load(fhv=[JAN, JAN, FEB], yellow=[FEB, FEB])
-    assert month.gold() == {("yellow", 2), ("fhv", 1)}
-    assert month.reports() == {("yellow", "PASS", 2, True), ("fhv", "FAIL", 1, False)}
-
-
-@pytest.mark.parametrize("dies_at", ["trips_clean", "fact_trips_hourly"])
-def test_run_that_dies_halfway_is_not_marked_as_loaded(month, monkeypatch, dies_at):
-    month.load(yellow=[FEB])
-    replace_rows = load_month.replace_rows
-
-    def dying(df, table, where):
-        if table.endswith(dies_at):
-            raise OSError("killed")
-        replace_rows(df, table, where)
-
-    monkeypatch.setattr(load_month, "replace_rows", dying)
-    with pytest.raises(OSError, match="killed"):
-        month.load(yellow=[FEB, FEB])
-    assert month.reports() == {("yellow", "PASS", 2, False)}  # the planner takes in_gold = false as missing
-    monkeypatch.setattr(load_month, "replace_rows", replace_rows)
-    month.load(yellow=[FEB, FEB])
-    assert month.gold() == {("yellow", 2)} and month.reports() == {("yellow", "PASS", 2, True)}
-
-
-def test_column_added_later_is_added_to_the_existing_table(spark, month, monkeypatch):
-    month.load(yellow=[FEB])
-    monkeypatch.setitem(lake.TABLES, "dim_zone", {**lake.TABLES["dim_zone"], "note": "string"})
-    lake.create_tables(spark, TEST_SCHEMA)
-    assert spark.table(f"{TEST_SCHEMA}.dim_zone").columns[-1] == "note"
-    assert month.gold() == {("yellow", 1)}  # existing rows are kept

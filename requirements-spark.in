@@ -1,0 +1,8 @@
+# Direct dependencies; requirements-spark.txt is the lock file made from this one (command in its header).
+# Test env that matches Databricks serverless environment version 5 (Python 3.12, Spark 4.2). Used by CI. Needs Java 17.
+pyspark==4.2.0
+delta-spark==4.5.0
+pyarrow==21.0.0
+urllib3==2.3.0
+pytest==9.2.0
+ruff==0.17.6

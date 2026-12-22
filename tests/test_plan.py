@@ -1,4 +1,5 @@
 """Planner, zone lookup and download checks (no Spark, no internet)."""
+import hashlib
 import threading
 from datetime import date
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -75,7 +76,8 @@ def web():
             self.send_response(status)
             if name == "moved":
                 self.send_header("Location", "/200")
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(len(body) + pages.get("missing_bytes", 0)))
+            self.send_header("ETag", f'"{hashlib.md5(body).hexdigest()}"')
             self.end_headers()
             self.wfile.write(body)
 
@@ -99,16 +101,24 @@ def test_source_exists_follows_redirects_and_does_not_hide_errors(web):
         plan.source_exists(f"{base}/400")
 
 
-def test_fetch_skips_a_same_size_copy_and_replaces_any_other(web, tmp_path):
+def test_fetch_keeps_every_version_and_downloads_each_once(web, tmp_path):
     fetch = pytest.importorskip("load_month", exc_type=ImportError).fetch  # needs pyspark
     base, pages = web
-    pages["f"] = b"abc"
-    path = tmp_path / "month=05" / "f.parquet"
-    fetch(f"{base}/f", str(path))
-    assert path.read_bytes() == b"abc"
-    path.write_bytes(b"xyz")
-    fetch(f"{base}/f", str(path))  # same size: kept
-    assert path.read_bytes() == b"xyz"
-    path.write_bytes(b"half a file")
-    fetch(f"{base}/f", str(path))
-    assert path.read_bytes() == b"abc"
+    folder = tmp_path / "month=05"
+    pages["trips.parquet"] = b"abc"
+    first = fetch(f"{base}/trips.parquet", str(folder))
+    with open(first, "ab") as f:
+        f.write(b"!")  # to see that it is not downloaded again
+    assert fetch(f"{base}/trips.parquet", str(folder)) == first
+    pages["trips.parquet"] = b"xyz"  # revised by TLC, same size
+    second = fetch(f"{base}/trips.parquet", str(folder))
+    assert {p.read_bytes() for p in folder.iterdir()} == {b"abc!", b"xyz"} and second != first
+
+
+def test_truncated_download_leaves_no_file(web, tmp_path):
+    fetch = pytest.importorskip("load_month", exc_type=ImportError).fetch
+    base, pages = web
+    pages["trips.parquet"], pages["missing_bytes"] = b"abc", 2
+    with pytest.raises(OSError):
+        fetch(f"{base}/trips.parquet", str(tmp_path / "month=05"))
+    assert not list((tmp_path / "month=05").glob("*.parquet"))

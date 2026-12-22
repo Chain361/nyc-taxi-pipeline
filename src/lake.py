@@ -5,7 +5,7 @@ from pyspark.sql import DataFrame, SparkSession
 
 from taxi_types import CANONICAL_COLUMNS
 
-VOLUME = "lake"  # raw TLC files, unchanged
+VOLUME = "lake"  # raw TLC files, unchanged; it and the schema are declared in databricks.yml
 
 # A column added here is added to the existing table on the next run (null in older rows).
 TABLES = {
@@ -17,12 +17,15 @@ TABLES = {
         "year_month": "string", "pickup_hour": "timestamp", "taxi_type": "string", "pickup_location_id": "int",
         "trips": "bigint", "shared_trips": "bigint",
     },
-    # One row per month and type: the last check. in_gold turns true when Gold holds the rows it counted.
+    # One row per month and type: the last check, and what it takes to repeat it (raw file, code, reject limit).
+    # in_gold turns true when Gold holds the rows it counted.
     "dq_reports": {
         "year_month": "string", "taxi_type": "string", "status": "string", "in_gold": "boolean",
         "source_rows_footer": "bigint", "read_rows": "bigint", "footer_match": "boolean",
         "missing_columns": "array<string>", "rejects": "map<string,bigint>", "flags": "map<string,bigint>",
-        "written_rows": "bigint", "reject_rate": "double", "run_id": "string", "generated_at": "timestamp",
+        "written_rows": "bigint", "reject_rate": "double", "max_reject_rate": "double",
+        "source_file": "string", "source_sha256": "string", "code_version": "string",
+        "run_id": "string", "generated_at": "timestamp",
     },
     "dim_zone": {"location_id": "int", "borough": "string", "zone": "string", "service_zone": "string"},
 }

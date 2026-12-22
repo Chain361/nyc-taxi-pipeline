@@ -1,0 +1,9 @@
+# Direct dependencies; requirements.txt is the lock file made from this one (command in its header).
+# Local tooling on the dev machine: dashboard, lint, unit tests. The Databricks job does not use this file.
+# Spark tests: requirements-spark.txt
+pyarrow==26.0.1
+pandas==3.1.1
+pytest==9.2.0
+ruff==0.17.6
+-r app/requirements.in
+-c app/requirements.txt

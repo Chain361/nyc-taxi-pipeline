@@ -1,26 +1,71 @@
-# NYC taxi pipeline on Databricks. Deploy and run with the CLI:
+# NYC taxi pipeline on Databricks. Deploy, test and run with the CLI:
 #   databricks bundle deploy --profile <name>
+#   databricks bundle run unit_tests --profile <name>
 #   databricks bundle run taxi_pipeline --profile <name> --params months=2024-05
 bundle:
   name: nyc-taxi
+  databricks_cli_version: "1.32.0"  # any other version refuses to deploy
 
 sync:
-  paths: [./src]
+  paths: [./src, ./tests]
 
 variables:
   catalog:
     default: workspace  # the catalog a Free Edition workspace starts with
   schema:
-    description: Schema for the tables and the raw file volume, one per target.
+    description: Schema for the tables and the raw files. Development mode puts dev_<user>_ in front.
+    default: nyc_taxi
+  code_version:
+    description: Saved with every load (dq_reports.code_version).
+    default: ${bundle.git.commit}
 
 targets:
   dev:
     default: true
     mode: development
     variables:
-      schema: nyc_taxi_dev
+      code_version: ${bundle.git.commit}-dev  # may include changes that are not committed
+    resources:
+      jobs:
+        unit_tests:
+          name: nyc-taxi-unit-tests
+          max_concurrent_runs: 1
+          environments:
+            - environment_key: default
+              spec:
+                environment_version: "5"
+          tasks:
+            - task_key: load
+              environment_key: default
+              max_retries: 0
+              disable_auto_optimization: true
+              spark_python_task:
+                python_file: ./tests/run_on_databricks.py
+                parameters: ["${var.catalog}.${resources.schemas.taxi.name}_unit", test_load_month.py]
+            - task_key: rules
+              environment_key: default
+              max_retries: 0
+              disable_auto_optimization: true
+              spark_python_task:
+                python_file: ./tests/run_on_databricks.py
+                parameters: ["", ".", --ignore=test_load_month.py, --ignore=test_app.py]
 
 resources:
+  schemas:
+    taxi:
+      catalog_name: ${var.catalog}
+      name: ${var.schema}
+      comment: NYC TLC trips. Tables are created by src/lake.py, which shares its columns with the cleaning rules.
+      lifecycle: {prevent_destroy: true}  # a deploy or destroy that would delete it fails
+
+  volumes:
+    lake:
+      catalog_name: ${var.catalog}
+      schema_name: ${resources.schemas.taxi.name}
+      name: lake
+      comment: Raw TLC files, every version, never changed.
+      lifecycle: {prevent_destroy: true}
+
   jobs:
     taxi_pipeline:
       name: nyc-taxi-pipeline
@@ -51,7 +96,7 @@ resources:
             python_file: ./src/plan.py
             parameters:
               - "--catalog=${var.catalog}"
-              - "--schema=${var.schema}"
+              - "--schema=${resources.schemas.taxi.name}"
               - "--start_month={{job.parameters.start_month}}"
               - "--end_month={{job.parameters.end_month}}"
               - "--months={{job.parameters.months}}"
@@ -74,11 +119,12 @@ resources:
                 python_file: ./src/load_month.py
                 parameters:
                   - "--catalog=${var.catalog}"
-                  - "--schema=${var.schema}"
+                  - "--schema=${resources.schemas.taxi.name}"
                   - "--year-month={{input.year_month}}"
                   - "--taxi-types={{input.taxi_types}}"
                   - "--max-reject-rate={{job.parameters.max_reject_rate}}"
                   - "--run-id={{job.run_id}}"
+                  - "--code-version=${var.code_version}"
 
         - task_key: zones
           depends_on: [{task_key: plan}]
@@ -88,4 +134,4 @@ resources:
           min_retry_interval_millis: 60000
           spark_python_task:
             python_file: ./src/zones.py
-            parameters: ["--catalog=${var.catalog}", "--schema=${var.schema}"]
+            parameters: ["--catalog=${var.catalog}", "--schema=${resources.schemas.taxi.name}"]
