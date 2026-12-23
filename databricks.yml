@@ -81,7 +81,7 @@ resources:
       catalog_name: ${var.catalog}
       schema_name: ${resources.schemas.taxi.name}
       name: lake
-      comment: Raw TLC files, every version, never changed.
+      comment: bronze/ holds the raw TLC files, every version, never changed; dashboard/ the summary files.
       lifecycle: {prevent_destroy: true}
 
   jobs:
@@ -156,4 +156,14 @@ resources:
           min_retry_interval_millis: 60000
           spark_python_task:
             python_file: ./src/zones.py
+            parameters: ["--catalog=${var.catalog}", "--schema=${resources.schemas.taxi.name}"]
+
+        - task_key: publish
+          depends_on: [{task_key: load_months}, {task_key: zones}]  # skipped when a month fails, so the run still fails
+          environment_key: default
+          timeout_seconds: 1800
+          max_retries: 2
+          min_retry_interval_millis: 60000
+          spark_python_task:
+            python_file: ./src/publish.py
             parameters: ["--catalog=${var.catalog}", "--schema=${resources.schemas.taxi.name}"]
