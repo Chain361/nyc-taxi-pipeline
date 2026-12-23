@@ -1,8 +1,8 @@
--- H1: type with the most total trips from <FROM> to <TO> (taxi-only and all types).
+-- H1: type with the most total trips from :from_month to :to_month (taxi-only and all types).
 WITH totals AS (
   SELECT taxi_type, SUM(trips) AS trips, MIN(year_month) AS first_month, MAX(year_month) AS last_month
-  FROM nyc_taxi.fact_zone_month
-  WHERE year_month BETWEEN '<FROM>' AND '<TO>'
+  FROM workspace.nyc_taxi_prod.fact_zone_month
+  WHERE year_month BETWEEN :from_month AND :to_month
   GROUP BY taxi_type
 ),
 views AS (

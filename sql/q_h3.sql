@@ -1,8 +1,8 @@
 -- H3: robustness of the leader to definitions: taxi-only vs all types, with vs without shared/pooled trips.
 WITH totals AS (
   SELECT taxi_type, SUM(trips) AS trips, SUM(trips - shared_trips) AS trips_excl_shared
-  FROM nyc_taxi.fact_zone_month
-  WHERE year_month BETWEEN '<FROM>' AND '<TO>'
+  FROM workspace.nyc_taxi_prod.fact_zone_month
+  WHERE year_month BETWEEN :from_month AND :to_month
   GROUP BY taxi_type
 ),
 definitions AS (

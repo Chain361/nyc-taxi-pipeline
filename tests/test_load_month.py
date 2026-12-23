@@ -15,6 +15,7 @@ import pyarrow.parquet as pq  # noqa: E402
 
 import lake  # noqa: E402
 import load_month  # noqa: E402
+import publish  # noqa: E402
 from taxi_types import COLUMN_MAP  # noqa: E402
 
 TEST_SCHEMA = os.environ.get("TEST_SCHEMA", "spark_catalog.nyc_taxi_unit")
@@ -129,3 +130,14 @@ def test_report_holds_what_is_needed_to_repeat_the_load(month):
     assert (limit, code) == (0.5, "commit")
     with open(path, "rb") as f:
         assert hashlib.sha256(f.read()).hexdigest() == digest
+
+
+def test_publish_writes_the_files_the_dashboard_reads(month):
+    month.load(yellow=[FEB, FEB], fhv=[FEB])
+    folder = f"{month.files}/dashboard"
+    month.spark.sql(f"UPDATE {TEST_SCHEMA}.fact_trips_hourly SET pickup_location_id = NULL WHERE taxi_type = 'fhv'")
+    publish.publish(month.spark, TEST_SCHEMA, folder)
+    with open(f"{folder}/zone_month.csv") as zones, open(f"{folder}/hour_of_day.csv") as hours:
+        assert zones.read().splitlines() == ["year_month,pickup_location_id,taxi_type,trips,shared_trips",
+                                             "2024-02,,fhv,1,1", "2024-02,1,yellow,2,0"]
+        assert hours.read().splitlines()[1:] == ["2024-02,10,fhv,1,1", "2024-02,10,yellow,2,0"]

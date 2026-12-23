@@ -1,8 +1,8 @@
 -- H2: leading type per month (all types and taxi-only); a change of leader shows when it happened.
 WITH monthly AS (
   SELECT year_month, taxi_type, SUM(trips) AS trips
-  FROM nyc_taxi.fact_zone_month
-  WHERE year_month BETWEEN '<FROM>' AND '<TO>'
+  FROM workspace.nyc_taxi_prod.fact_zone_month
+  WHERE year_month BETWEEN :from_month AND :to_month
   GROUP BY year_month, taxi_type
 ),
 ranked AS (

@@ -1,0 +1,40 @@
+name: Dashboard data
+
+# Copies the summary files that the job wrote (src/publish.py) to the branch dashboard-data, which the app reads.
+# GitHub runs schedules only from the default branch, so databricks must be the default branch.
+on:
+  schedule:
+    - cron: "0 12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dashboard-data
+
+jobs:
+  copy:
+    runs-on: ubuntu-24.04
+    environment: prod
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+    steps:
+      # Pinned to commits because this job holds the secrets.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: databricks/setup-cli@d6159e42bf2213e1392ee66089e8cb402dd61764  # v1.32.0, as in databricks.yml
+      - run: databricks fs cp -r dbfs:/Volumes/workspace/nyc_taxi_prod/lake/dashboard "$RUNNER_TEMP/data"
+      - name: Push when the job has written new files
+        working-directory: ${{ runner.temp }}/data
+        run: |
+          test -s zone_month.csv && test -s hour_of_day.csv
+          old=$(curl -s "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/dashboard-data/updated.json")
+          if [ "$old" = "$(cat updated.json)" ]; then echo "No new files"; exit 0; fi
+          # One commit, replaced every time: old versions of the files are not worth keeping.
+          git init -q -b dashboard-data
+          git add zone_month.csv hour_of_day.csv updated.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "Dashboard data"
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" dashboard-data

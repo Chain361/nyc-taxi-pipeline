@@ -1,4 +1,4 @@
--- DQ summary per type from <FROM> to <TO>; null = rule not applicable to the type.
+-- DQ summary per type from :from_month to :to_month; null = rule not applicable to the type.
 SELECT taxi_type,
        COUNT(*) AS months,
        SUM(CASE WHEN status = 'FAIL' THEN 1 ELSE 0 END) AS failed_months,
@@ -15,7 +15,7 @@ SELECT taxi_type,
        SUM(flags.dropoff_missing) AS dropoff_missing,
        SUM(flags.shared) AS shared,
        ROUND(1 - CAST(SUM(written_rows) AS double) / SUM(read_rows), 6) AS reject_rate
-FROM nyc_taxi.dq_reports
-WHERE year_month BETWEEN '<FROM>' AND '<TO>'
+FROM workspace.nyc_taxi_prod.dq_reports
+WHERE year_month BETWEEN :from_month AND :to_month
 GROUP BY taxi_type
 ORDER BY taxi_type

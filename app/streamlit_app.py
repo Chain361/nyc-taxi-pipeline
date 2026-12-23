@@ -1,6 +1,6 @@
-"""Dashboard over the summary files that the pipeline publishes after every run (src/lib/dashboard_files.py).
+"""Dashboard over the summary files that the pipeline writes after every run (src/publish.py).
 
-Run `streamlit run app/streamlit_app.py`. No AWS credentials: the files are public.
+Run `streamlit run app/streamlit_app.py`. No credentials: .github/workflows/dashboard.yml makes the files public.
 samples/ holds only the zone shapes, which do not change.
 """
 from __future__ import annotations
@@ -14,8 +14,9 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-# Stack output DashboardDataUrl. Set the variable to read another stack's files.
-DATA_URL = os.environ.get("DASHBOARD_DATA_URL", "https://nyc-taxi-lake-748659315043-dashboard.s3.us-east-1.amazonaws.com")
+# Set the variable to read other files.
+DATA_URL = os.environ.get("DASHBOARD_DATA_URL",
+                          "https://raw.githubusercontent.com/Chain361/nyc-taxi-pipeline/dashboard-data")
 REFRESH_SECONDS = 180  # cache age + rerun of an open page: new files show within about twice this
 ZONES_FILE = Path(__file__).resolve().parent.parent / "samples/taxi_zones.geojson"
 TAXI_ONLY = ["yellow", "green"]
@@ -119,7 +120,7 @@ def show_charts(taxi_only: bool, exclude_shared: bool) -> None:
     dominant = totals.loc[totals.groupby("zone_id")["trips"].idxmax()]
     st.plotly_chart(choropleth(dominant, zones, "taxi_type", color_discrete_map=TYPE_COLORS,
                                hover_data=["trips"]), width="stretch")
-    st.caption("Zones only; trips with null pickup zone (mostly fhv) are not mapped.")
+    st.caption("Zones only: trips without a pickup zone are not mapped. From October 2020 that is most fhv trips.")
 
 
 def main() -> None:

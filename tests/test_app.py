@@ -1,4 +1,4 @@
-"""The dashboard against a local web server in place of the public bucket (needs requirements.txt, not Spark)."""
+"""The dashboard against a local web server in place of the public files (needs requirements.txt, not Spark)."""
 import json
 import runpy
 import threading
@@ -23,7 +23,7 @@ class QuietHandler(SimpleHTTPRequestHandler):
 
 @pytest.fixture
 def site(tmp_path, monkeypatch):
-    """Folder served as the public bucket; empty at first."""
+    """Folder served as the public files; empty at first."""
     server = HTTPServer(("127.0.0.1", 0), partial(QuietHandler, directory=str(tmp_path)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("DASHBOARD_DATA_URL", f"http://127.0.0.1:{server.server_port}")
@@ -33,14 +33,14 @@ def site(tmp_path, monkeypatch):
 
 
 def publish(folder, months):
-    """Athena quotes every value and writes null as an empty field."""
+    """As src/publish.py writes them: null is an empty field."""
     (folder / "zone_month.csv").write_text(
-        '"year_month","pickup_location_id","taxi_type","trips","shared_trips"\n'
-        + "".join(f'"{m}","{zone}","{t}","{trips}","1"\n' for m in months
+        'year_month,pickup_location_id,taxi_type,trips,shared_trips\n'
+        + "".join(f'{m},{zone},{t},{trips},1\n' for m in months
                   for zone, t, trips in (("4", "yellow", 10), ("4", "hvfhv", 30), ("", "fhv", 5))))
     (folder / "hour_of_day.csv").write_text(
-        '"year_month","hour_of_day","taxi_type","trips","shared_trips"\n'
-        + "".join(f'"{m}","{h}","yellow","5","0"\n' for m in months for h in (17, 18)))
+        'year_month,hour_of_day,taxi_type,trips,shared_trips\n'
+        + "".join(f'{m},{h},yellow,5,0\n' for m in months for h in (17, 18)))
     (folder / "updated.json").write_text(json.dumps({"updated_at": "2026-12-19T09:30:00+00:00"}))
 
 
