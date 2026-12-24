@@ -13,15 +13,28 @@ from pyspark.sql import SparkSession
 
 from lake import VOLUME, get_spark
 
-FILES = {"zone_month.csv": "pickup_location_id", "hour_of_day.csv": "hour(pickup_hour) AS hour_of_day"}
+QUERIES = {
+    "borough_hour.csv": """
+        SELECT year_month,
+               CASE z.borough WHEN 'EWR' THEN 'Newark Airport' WHEN 'N/A' THEN 'Outside NYC'
+                              ELSE COALESCE(z.borough, 'Unknown') END AS borough,
+               hour(pickup_hour) AS hour_of_day, taxi_type, SUM(trips) AS trips
+        FROM {schema}.fact_trips_hourly f LEFT JOIN {schema}.dim_zone z ON z.location_id = f.pickup_location_id
+        GROUP BY ALL ORDER BY 1, 2, 3, 4""",
+    "zone_month.csv": """
+        SELECT year_month, pickup_location_id, taxi_type, SUM(trips) AS trips, SUM(shared_trips) AS shared_trips
+        FROM {schema}.fact_trips_hourly GROUP BY ALL ORDER BY 1, 2, 3""",
+    # Read only by the dashboard on main. Remove it once Streamlit Cloud runs the databricks branch.
+    "hour_of_day.csv": """
+        SELECT year_month, hour(pickup_hour) AS hour_of_day, taxi_type, SUM(trips) AS trips,
+               SUM(shared_trips) AS shared_trips
+        FROM {schema}.fact_trips_hourly GROUP BY ALL ORDER BY 1, 2, 3""",
+}
 
 
 def publish(spark: SparkSession, schema: str, folder: str) -> None:
     # Every query first: if one fails, the files stay as they were.
-    csvs = {name: spark.sql(f"""SELECT year_month, {column}, taxi_type, SUM(trips) AS trips,
-                                       SUM(shared_trips) AS shared_trips
-                                FROM {schema}.fact_trips_hourly GROUP BY ALL ORDER BY 1, 2, 3""").collect()
-            for name, column in FILES.items()}
+    csvs = {name: spark.sql(query.format(schema=schema)).collect() for name, query in QUERIES.items()}
     os.makedirs(folder, exist_ok=True)
     for name, rows in csvs.items():
         with open(f"{folder}/{name}", "w", encoding="utf-8") as f:

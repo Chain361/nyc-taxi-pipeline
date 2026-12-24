@@ -29,12 +29,12 @@ jobs:
       - name: Push when the job has written new files
         working-directory: ${{ runner.temp }}/data
         run: |
-          test -s zone_month.csv && test -s hour_of_day.csv
+          test -s borough_hour.csv && test -s zone_month.csv && test -s hour_of_day.csv
           old=$(curl -s "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/dashboard-data/updated.json")
           if [ "$old" = "$(cat updated.json)" ]; then echo "No new files"; exit 0; fi
           # One commit, replaced every time: old versions of the files are not worth keeping.
           git init -q -b dashboard-data
-          git add zone_month.csv hour_of_day.csv updated.json
+          git add borough_hour.csv zone_month.csv hour_of_day.csv updated.json
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -qm "Dashboard data"
           git push -q --force "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" dashboard-data
